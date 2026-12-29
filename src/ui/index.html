@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src https://*.scdn.co https://*.spotifycdn.com data:">
+<title>SpotifyJammer</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<aside>
+  <h1>SpotifyJammer</h1>
+  <div id="people"></div>
+  <form id="add">
+    <label for="code">Add a friend</label>
+    <input id="code" placeholder="Paste their code (JAM-…)" autocomplete="off" spellcheck="false">
+    <button>Add friend</button>
+  </form>
+  <div class="mine">
+    <button id="copy" type="button">Copy my code</button>
+    <button id="open-settings" type="button" class="quiet">Settings</button>
+  </div>
+  <p id="version" role="status"></p>
+</aside>
+<main>
+  <div id="notice" hidden><p></p><button type="button"></button></div>
+  <section id="now" aria-label="Now playing">
+    <div id="cover"></div>
+    <div class="info">
+      <h2 id="title">Nothing playing</h2>
+      <p id="artist">Play something in Spotify</p>
+      <div class="transport">
+        <button id="prev" type="button" aria-label="Previous song"><svg viewBox="0 0 24 24"><path d="M5 5h3v14H5zM20 5v14L9 12z"/></svg></button>
+        <button id="toggle" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path/></svg></button>
+        <button id="next" type="button" aria-label="Next song"><svg viewBox="0 0 24 24"><path d="M16 5h3v14h-3zM4 5v14l11-7z"/></svg></button>
+        <span id="elapsed">0:00</span>
+        <input id="bar" type="range" min="0" max="1000" value="0" aria-label="Position in song">
+        <span id="total">0:00</span>
+      </div>
+    </div>
+  </section>
+  <section id="lane" aria-label="How closely everyone is in step" hidden>
+    <div class="lane-head"><strong id="gap"></strong><span id="dj"></span><button id="leave" type="button">Stop listening together</button></div>
+    <div id="scale"><i></i><div id="marks"></div></div>
+    <div class="ends"><span>150 ms behind</span><span>in step</span><span>150 ms ahead</span></div>
+  </section>
+  <nav id="tabs"><button type="button" data-tab="next">Up next</button><button type="button" data-tab="me">My playlists</button></nav>
+  <section id="pane"></section>
+</main>
+<dialog id="settings">
+  <form method="dialog">
+    <h2>Settings</h2>
+    <label for="s-name">Your name, as friends see it</label>
+    <input id="s-name" maxlength="40">
+    <label for="s-trim">Headphone delay: <output id="s-trim-out"></output></label>
+    <input id="s-trim" type="range" min="-500" max="500" step="5">
+    <p>Bluetooth headphones play late. If you hear things after your friend does, move this to the right.</p>
+    <label class="check"><input id="s-share" type="checkbox"> Let friends browse and copy my playlists</label>
+    <label class="check"><input id="s-auto" type="checkbox"> Join automatically when a friend starts listening together</label>
+    <button>Done</button>
+  </form>
+</dialog>
+<div id="toast" role="status"></div>
+<script src="app.js"></script>
+</body>
+</html>

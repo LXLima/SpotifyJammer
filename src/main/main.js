@@ -1,0 +1,165 @@
+'use strict';
+const { app, BrowserWindow, ipcMain, safeStorage, clipboard } = require('electron');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const { Store } = require('./store');
+const { Network } = require('./network');
+const { Room } = require('./room');
+const { Library } = require('./library');
+const { Bridge } = require('./spotify/bridge');
+const { Updater } = require('./updater');
+const { cleanTracks, PLAYLIST, TRACK, num, str } = require('./wire');
+
+// A second copy with its own identity, for trying both sides on one PC during development.
+const dev = !app.isPackaged;
+if (dev && process.env.JAMMER_PROFILE) app.setPath('userData', path.resolve(process.env.JAMMER_PROFILE));
+else if (!app.requestSingleInstanceLock()) app.exit(0);
+
+let win, store, net, room, bridge, library, updater, note = null;
+
+function identity() {
+  const sealed = store.get('seed');
+  if (sealed) {
+    const raw = Buffer.from(sealed.data, 'base64');
+    return sealed.encrypted ? Buffer.from(safeStorage.decryptString(raw), 'hex') : raw;
+  }
+  const seed = crypto.randomBytes(32);
+  const encrypted = safeStorage.isEncryptionAvailable();
+  store.set('seed', { encrypted, data: (encrypted ? safeStorage.encryptString(seed.toString('hex')) : seed).toString('base64') });
+  return seed;
+}
+
+function view() {
+  const s = bridge.state;
+  const tl = room.role ? room.sync.tl || room.tl : null;
+  // In a session show the song we are heading for, not what Spotify passes on the way.
+  const moving = tl && s?.track && !s.ad && s.track.uri !== tl.track.uri;
+  return {
+    me: { id: net.id, name: net.name, code: net.code, online: !!net.server?.address?.() },
+    spotify: bridge.status,
+    now: s && (moving
+      ? { track: tl.track, paused: tl.paused, position: room.sync.expected(), ts: Date.now(), ad: false, upcoming: tl.upcoming }
+      : { track: s.track, paused: s.paused, position: s.position, ts: s.ts, ad: s.ad, upcoming: s.upcoming }),
+    ...net.list(),
+    rtts: Object.fromEntries(Object.keys(net.friends).map((id) => [id, room.rtt(id)])),
+    invites: [...room.invites.keys()],
+    room: room.role && {
+      role: room.role, host: room.host, lost: !!room.lost, dj: tl?.dj || null, waiting: tl?.waiting || [], drift: room.sync.drift,
+      invited: [...(room.invited || [])].filter((id) => !room.members.has(id)),
+      members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift })),
+    },
+    problem: room.problem || note,
+    settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin') },
+    copies: Object.keys(store.get('copies')),
+    app: { version: app.getVersion(), update: updater && { state: updater.state, version: updater.version, percent: updater.percent } },
+  };
+}
+let queued = false;
+function push() {
+  if (queued) return;
+  queued = true;
+  setTimeout(() => { queued = false; if (win && !win.isDestroyed()) win.webContents.send('view', view()); }, 40);
+}
+
+const active = () => room.role && room.sync.active && room.sync.tl;
+const actions = {
+  view,
+  launch: () => bridge.launch(),
+  copyCode: () => clipboard.writeText(net.code),
+  addFriend: ({ code }) => net.add(str(code, 200)),
+  accept: ({ id }) => net.accept(id),
+  decline: ({ id }) => net.decline(id),
+  removeFriend: ({ id }) => net.remove(id),
+  invite: ({ id }) => room.invite(id),
+  join: ({ id }) => room.join(id),
+  leave: () => room.leave(),
+  toggle: () => {
+    if (active()) return room.sync.tl.paused ? room.sync.resume() : room.sync.pause();
+    return bridge.state?.paused ? bridge.resume() : bridge.pause();
+  },
+  next: () => (active() ? room.sync.next() : bridge.next()),
+  previous: () => (active() ? room.sync.previous() : bridge.previous()),
+  seek: ({ ms }) => (active() ? room.sync.seek(num(ms, 0, 864e5)) : bridge.seek(num(ms, 0, 864e5))),
+  playlists: ({ owner }) => library.playlists(owner),
+  tracks: ({ owner, uri }) => library.tracks(owner, uri),
+  // Playing here counts as picking a song in Spotify, so in a session everyone hears it.
+  play: ({ owner, uri, tracks, index }) => {
+    const list = cleanTracks(tracks, 10000);
+    const i = Math.floor(num(index, 0, list.length - 1));
+    if (!list[i]) throw new Error('Nothing to play');
+    if (owner === 'me' && PLAYLIST.test(uri) && !uri.includes('collection')) return bridge.playContext(uri, list[i].uri);
+    const from = Math.max(0, i - 50);
+    return bridge.playList(list.slice(from, from + 500), i - from);
+  },
+  queue: ({ uri }) => { if (TRACK.test(uri)) return bridge.addToQueue([uri]); },
+  import: ({ owner, uri, name }) => library.import(owner, uri, name),
+  settings: (s) => {
+    if (typeof s.name === 'string' && s.name.trim()) { store.set('name', str(s.name.trim(), 40)); net.rename(store.get('name')); }
+    if (Number.isFinite(s.trim)) { store.set('trim', num(s.trim, -500, 500)); room.sync.trim = store.get('trim'); }
+    for (const k of ['shareLibrary', 'autoJoin']) if (typeof s[k] === 'boolean') store.set(k, s[k]);
+  },
+};
+
+async function start() {
+  store = new Store(path.join(app.getPath('userData'), 'jammer.json'), {
+    name: '', token: crypto.randomBytes(8).toString('hex'), friends: {}, port: 0, trim: 0, shareLibrary: true, autoJoin: false, copies: {} });
+  store.set('token', store.get('token'));
+  const Player = dev && process.env.JAMMER_PLAYER ? require(path.resolve(process.env.JAMMER_PLAYER)) : Bridge;
+  bridge = new Player({ port: store.get('port'), savePort: (p) => store.set('port', p) });
+  net = new Network({ seed: identity(), token: store.get('token'), name: store.get('name') || os.userInfo().username, friends: store.get('friends'),
+    dht: dev && process.env.JAMMER_BOOTSTRAP ? { bootstrap: JSON.parse(process.env.JAMMER_BOOTSTRAP) } : {} });
+  room = new Room({ net, player: bridge });
+  room.sync.trim = store.get('trim');
+  library = new Library({ net, room, bridge, store });
+
+  net.on('change', () => { store.set('friends', net.friends); push(); });
+  net.on('dial-failed', push);
+  room.on('change', () => { updater?.installIfFree(); push(); });
+  room.on('invite', (id) => { if (store.get('autoJoin') && !room.role) room.join(id); else win?.flashFrame(true); });
+  bridge.on('state', push);
+  bridge.on('status', async (s) => {
+    push();
+    if (s === 'ready' && !store.get('name')) {
+      const me = await bridge.call('me').catch(() => null);
+      if (me?.name) actions.settings({ name: me.name });
+      push();
+    }
+  });
+
+  ipcMain.handle('do', async (e, name, args) => {
+    if (e.senderFrame !== win?.webContents.mainFrame || !Object.hasOwn(actions, name)) return { error: 'Not allowed' };
+    try { return { data: await actions[name](args || {}) }; } catch (err) { return { error: err.message }; } finally { push(); }
+  });
+
+  win = new BrowserWindow({
+    width: 1120, height: 760, minWidth: 720, minHeight: 540, backgroundColor: '#123c46', autoHideMenuBar: true, title: 'SpotifyJammer',
+    webPreferences: { preload: path.join(__dirname, '../preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e) => e.preventDefault());
+  win.on('focus', () => win.flashFrame(false));
+  win.on('closed', () => { win = null; });
+  await win.loadFile(path.join(__dirname, '../ui/index.html'));
+  // The address of the releases is written into packaged builds, so only those can update.
+  if (fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) {
+    updater = new Updater({ engine: require('electron-updater').autoUpdater, busy: () => !!room.role });
+    updater.on('change', push);
+    updater.check();
+  }
+  bridge.start();
+  net.start().catch((e) => { note = `Could not reach the peer network: ${e.message}`; }).finally(push);
+}
+
+app.on('second-instance', () => { if (win) { win.restore(); win.focus(); } });
+app.whenReady().then(start);
+app.on('window-all-closed', () => app.quit());
+let quitting = false;
+app.on('before-quit', (e) => {
+  if (quitting || !net) return;
+  quitting = true;
+  e.preventDefault();
+  room.close();
+  bridge.close();
+  setTimeout(() => Promise.race([net.close(), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.exit(0)), 150);
+});

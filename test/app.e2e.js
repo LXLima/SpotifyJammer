@@ -1,0 +1,95 @@
+'use strict';
+// Starts two copies of the real app with fake players, over a private DHT, and drives them
+// through their windows. Run with: npm run test:app [folder for screenshots]
+const { spawn } = require('child_process');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const createTestnet = require('hyperdht/testnet');
+const electron = require('electron');
+const shots = process.argv[2];
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const root = path.join(__dirname, '..');
+const kids = [];
+
+async function open(name, port, bootstrap) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jammer-test-'));
+  const kid = spawn(electron, ['.', `--remote-debugging-port=${port}`], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, JAMMER_PROFILE: profile, JAMMER_PLAYER: path.join(__dirname, 'fake-spotify.js'), JAMMER_NAME: name, JAMMER_BOOTSTRAP: JSON.stringify(bootstrap) } });
+  let err = '';
+  kid.stderr.on('data', (d) => { err += d; });
+  kids.push({ kid, profile });
+  let target;
+  for (let i = 0; i < 60 && !target; i++) {
+    await wait(250);
+    target = await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json()).then((l) => l.find((t) => t.type === 'page' && t.url.includes('index.html'))).catch(() => null);
+  }
+  if (!target) throw new Error(`${name} did not start: ${err}`);
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((r) => { ws.onopen = r; });
+  let id = 0; const pending = new Map(); const errors = [];
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id) { pending.get(m.id)(m); pending.delete(m.id); } else if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text); };
+  const send = (method, params) => new Promise((r) => { pending.set(++id, r); ws.send(JSON.stringify({ id, method, params })); });
+  await send('Runtime.enable');
+  for (let i = 0; i < 100; i++) { const r = await send('Runtime.evaluate', { expression: "!!window.jam && document.readyState === 'complete'", returnByValue: true }); if (r.result.result?.value) break; await wait(100); }
+  const js = async (expression) => { const r = (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+  return {
+    name, errors, js, close: () => ws.close(),
+    view: () => js("window.jam.do('view').then(r=>r.data)"),
+    click: (text) => js(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}&&b.offsetParent);if(!b)throw new Error('no button: '+${JSON.stringify(text)}+' in '+document.body.innerText);b.click()})()`),
+    async shot(file) { if (!shots) return; const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(shots, file), Buffer.from(r.result.data, 'base64')); },
+  };
+}
+async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;;) { if (await fn()) return; if (Date.now() > end) throw new Error(`timed out waiting: ${what}`); await wait(80); } }
+
+(async () => {
+  const net = await createTestnet(3);
+  const [a, b] = await Promise.all([open('Ana', 9341, net.bootstrap), open('Ben', 9342, net.bootstrap)]);
+  const step = (s) => console.log('ok  ', s);
+  await until('names', async () => (await a.view()).me.name === 'Ana' && (await b.view()).me.name === 'Ben');
+  await a.shot('1-first-run.png');
+  const code = (await a.view()).me.code;
+  await b.js(`(()=>{document.getElementById('code').value=${JSON.stringify(code)};document.getElementById('add').requestSubmit()})()`);
+  await until('request', async () => (await a.view()).requests.length === 1);
+  await wait(200); await a.click('Accept');
+  await until('friends online', async () => (await b.view()).friends[0]?.online && (await a.view()).friends[0]?.online);
+  step('friend added by code');
+  await wait(300); await a.click('Listen together');
+  await until('invite', async () => (await b.view()).invites.length === 1);
+  await wait(200); await b.click('Join');
+  const gap = async () => { const [x, y] = await Promise.all([a.view(), b.view()]); const p = (n) => n.now.position + (n.now.paused ? 0 : Date.now() - n.now.ts); return { x, y, gap: Math.abs(p(x) - p(y)), same: x.now.track.uri === y.now.track.uri }; };
+  await until('in step', async () => { const g = await gap(); return g.same && g.gap < 80; });
+  await wait(2500);
+  step(`listening together, ${(await gap()).gap.toFixed(0)} ms apart`);
+  await a.shot('2-together.png');
+  const t0 = Date.now();
+  await b.js("document.getElementById('toggle').click()");
+  await until('pause on both', async () => { const g = await gap(); return g.x.now.paused && g.y.now.paused; }, 3000);
+  step(`pause from friend reached both within ${Date.now() - t0} ms (including test polling)`);
+  await wait(300); await b.js("document.getElementById('toggle').click()");
+  await until('resume on both', async () => { const g = await gap(); return !g.x.now.paused && !g.y.now.paused; }, 3000);
+  await b.click("Ana's playlists");
+  await until('list', () => b.js("document.getElementById('pane').innerText.includes('Late drives')"));
+  await b.js("document.querySelector('#pane .row').click()");
+  await until('tracks', () => b.js("document.getElementById('pane').innerText.includes('Halogen')"));
+  await b.shot('3-friend-playlist.png');
+  await b.click('Copy to my Spotify');
+  await until('copied', () => b.js("document.getElementById('toast').textContent.includes('7 songs added')"));
+  await until('button changes', () => b.js("document.getElementById('pane').innerText.includes('Add new songs to my copy')"));
+  step('friend playlist browsed and copied');
+  await b.js("document.querySelectorAll('#pane .row')[3].dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))");
+  await until('picked song on both', async () => { const g = await gap(); return g.same && g.x.now.track.name === 'Halogen' && g.gap < 80; });
+  step('song picked by friend plays on both');
+  await b.click('Stop listening together');
+  await until('left', async () => !(await b.view()).room && !(await a.view()).room?.members.length);
+  step('left the session');
+  assert.deepEqual([...a.errors, ...b.errors], []);
+  step('no errors in either window');
+  a.close(); b.close();
+  await net.destroy();
+})().then(() => 0, (e) => { console.error('FAILED', e.message); return 1; }).then(async (exit) => {
+  await Promise.all(kids.map(({ kid }) => new Promise((r) => { if (kid.exitCode !== null) r(); else { kid.once('exit', () => r()); spawn('taskkill', ['/T', '/F', '/PID', String(kid.pid)], { stdio: 'ignore' }); } })));
+  for (const { profile } of kids) await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  process.exit(exit);
+});

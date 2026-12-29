@@ -1,0 +1,66 @@
+{
+  "name": "spotifyjammer",
+  "productName": "SpotifyJammer",
+  "version": "0.1.0",
+  "description": "Listen together, in step, over a direct peer-to-peer connection.",
+  "main": "src/main/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test --test-force-exit --test-timeout=30000 \"test/*.test.js\"",
+    "dist": "electron-builder --win --publish never",
+    "test:app": "node test/app.e2e.js",
+    "release": "node scripts/release.js"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11",
+    "hyperdht": "^6.37.0"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "author": "SpotifyJammer",
+  "build": {
+    "appId": "app.spotifyjammer.desktop",
+    "productName": "SpotifyJammer",
+    "files": [
+      "src/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "npmRebuild": false,
+    "electronLanguages": [
+      "en-US"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "SpotifyJammer-Setup-${version}.${ext}"
+    },
+    "electronDist": "node_modules/electron/dist",
+    "compression": "normal",
+    "publish": {
+      "provider": "github",
+      "owner": "LXLima",
+      "repo": "SpotifyJammer"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LXLima/SpotifyJammer.git"
+  }
+}
