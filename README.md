@@ -9,7 +9,7 @@ connection.
 
 Both of you need Windows and the Spotify desktop app, signed in.
 
-1. Run `SpotifyJammer-Setup-0.1.0.exe`. It is not code-signed, so Windows may show a
+1. Download `SpotifyJammer-Setup` from the [latest release](https://github.com/LXLima/SpotifyJammer/releases/latest) and run it. It is not code-signed, so Windows may show a
    SmartScreen warning. If Windows Firewall asks, allow it.
 2. Press **Reopen Spotify** once. Spotify restarts with its local control port on.
 3. One of you presses **Copy my code** and sends it to the other, who pastes it under **Add a friend**.
