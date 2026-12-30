@@ -19,6 +19,7 @@ or seek on either side and it happens on both, usually within a few hundredths o
 - **Your friend's playlists.** Browse them, play from them, and copy one to your own Spotify.
 - **Lyrics** that follow the song. Click a line to jump to it.
 - **Survives bad internet.** If the connection drops, the music carries on for both of you and the session picks itself up when it returns. Nobody has to press Join again.
+- **Runs in the background.** Close the window and the session carries on. The app waits by the clock and tells you when a friend wants to listen together.
 - **Keeps itself up to date.**
 
 ![Lyrics following the song](docs/lyrics.png)
@@ -68,6 +69,7 @@ changed.
 | **"Reopen Spotify" appears** | Spotify was started on its own. Press the button, or let SpotifyJammer open Spotify next time. |
 | **"Could not connect directly"** | A few strict networks block direct connections. Try another network or a phone hotspot. |
 | **You hear it later than your friend** | Set **Settings > Headphone delay**. |
+| **Closing the window does not quit** | Right-click the icon by the clock, perhaps behind the **^**, and press **Quit**. Or turn off running in the background in Settings. |
 | **The connection dropped** | Leave it. The app keeps trying for 30 minutes. Press **Leave** to stop. |
 | **It broke after a Spotify update** | This depends on the inside of the Spotify app, which can change. [Open an issue](https://github.com/LXLima/SpotifyJammer/issues) with your Spotify version. |
 
@@ -75,8 +77,8 @@ changed.
 
 The app looks for a new version when it opens and every five minutes after that. It downloads it,
 counts down ten seconds, installs and reopens, which takes about 15 seconds. **Not now** puts it off
-for an hour, **Install now** does it right away, and it never interrupts a session. The version and its
-status are at the bottom left.
+for an hour, **Install now** does it right away, and it never interrupts a session. While the window is
+closed it happens quietly, and the window stays closed. The version and its status are at the bottom left.
 
 ## Development
 

@@ -55,14 +55,23 @@ class FakeEngine extends EventEmitter {
 }
 
 function setup(opts = {}) {
-  const s = { busy: false };
+  const s = { busy: false, unseen: false };
   const time = fakeTime();
   const engine = Object.assign(new FakeEngine(), opts.engine);
-  const up = new Updater({ engine, busy: () => s.busy, current: '0.3.0', timer: time.timer, random: () => 0.5, tried: opts.tried });
+  const up = new Updater({ engine, busy: () => s.busy, unseen: () => s.unseen, current: '0.3.0', timer: time.timer, random: () => 0.5, tried: opts.tried });
   const seen = [];
   up.on('change', () => seen.push(up.seconds === null ? up.state : `${up.state} ${up.seconds}`));
   return { s, time, engine, up, seen };
 }
+
+test('an update found while the window is closed shows nothing', async () => {
+  const { s, up, time, engine } = setup();
+  await up.start();
+  engine.latest = '0.3.1';
+  s.unseen = true;
+  await time.pass(6 * MIN);
+  assert.deepEqual(engine.installs, [['0.3.1', true, true]]);
+});
 
 test('an update found on launch installs right away and reopens the app', async () => {
   const { up, time, engine, seen } = setup({ engine: { latest: '0.3.1' } });

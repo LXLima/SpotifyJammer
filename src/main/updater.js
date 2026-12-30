@@ -18,11 +18,12 @@ function newer(a, b) {
 const later = (fn, ms) => { const t = setTimeout(fn, ms); t.unref(); return () => clearTimeout(t); };
 
 class Updater extends EventEmitter {
-  // engine is electron-updater's autoUpdater; busy() says whether a session is running.
+  // engine is electron-updater's autoUpdater; busy() says whether a session is running, and
+  // unseen() whether the window is put away.
   // tried is the last version an automatic install was started for (see the 'attempt' event).
-  constructor({ engine, busy, current, tried = null, timer = later, random = Math.random }) {
+  constructor({ engine, busy, unseen = () => false, current, tried = null, timer = later, random = Math.random }) {
     super();
-    Object.assign(this, { engine, busy, current, tried, timer, random, state: 'idle', version: null, percent: 0, seconds: null });
+    Object.assign(this, { engine, busy, unseen, current, tried, timer, random, state: 'idle', version: null, percent: 0, seconds: null });
     this.timers = new Map(); // name -> cancel
     this.fresh = true; // just opened, so restarting disturbs nobody
     // We start downloads ourselves: left to itself, the engine downloads after every check that
@@ -136,7 +137,8 @@ class Updater extends EventEmitter {
       this.handed = true;
       this.tried = this.version;
       this.emit('attempt', this.version);
-      this.engine.quitAndInstall(false, true); // with a progress window, or the app would just vanish; then reopen
+      // With a progress window, or the app would just vanish, unless nobody was looking. Then reopen.
+      this.engine.quitAndInstall(!!this.unseen(), true);
     });
   }
 

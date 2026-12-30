@@ -15,7 +15,7 @@ const kids = [];
 
 async function open(name, port, bootstrap) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jammer-test-'));
-  const kid = spawn(electron, ['.', `--remote-debugging-port=${port}`, '--disable-backgrounding-occluded-windows', '--disable-features=CalculateNativeWinOcclusion'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
+  const kid = spawn(electron, ['.', `--inspect=${port + 100}`, `--remote-debugging-port=${port}`, '--disable-backgrounding-occluded-windows', '--disable-features=CalculateNativeWinOcclusion'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, JAMMER_PROFILE: profile, JAMMER_PLAYER: path.join(__dirname, 'fake-spotify.js'), JAMMER_NAME: name, JAMMER_QUIET: '1', JAMMER_BOOTSTRAP: JSON.stringify(bootstrap) } });
   let err = '';
   kid.stderr.on('data', (d) => { err += d; });
@@ -35,11 +35,23 @@ async function open(name, port, bootstrap) {
   for (let i = 0; i < 100; i++) { const r = await send('Runtime.evaluate', { expression: "!!window.jam && document.readyState === 'complete'", returnByValue: true }); if (r.result.result?.value) break; await wait(100); }
   const js = async (expression) => { const r = (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
   return {
-    name, errors, js, pid: kid.pid, said: () => err, close: () => ws.close(),
+    name, errors, js, pid: kid.pid, behind: (code) => behind(port + 100, code), said: () => err, close: () => ws.close(),
     view: () => js("window.jam.do('view').then(r=>r.data)"),
     click: (text) => js(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}&&b.offsetParent);if(!b)throw new Error('no button: '+${JSON.stringify(text)}+' in '+document.body.innerText);b.click()})()`),
     async shot(file) { if (!shots) return; const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(shots, file), Buffer.from(r.result.data, 'base64')); },
   };
+}
+// Runs code in the process behind the window, for what a person does outside of it.
+async function behind(port, code) {
+  const [{ webSocketDebuggerUrl }] = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+  const ws = new WebSocket(webSocketDebuggerUrl);
+  await new Promise((r) => { ws.onopen = r; });
+  const answer = new Promise((r) => { ws.onmessage = (e) => r(JSON.parse(e.data)); });
+  ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: `{ const { app, BrowserWindow } = process.mainModule.require('electron'); ${code} }`, returnByValue: true } }));
+  const { result } = await answer;
+  ws.close();
+  if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description);
+  return result.result.value;
 }
 // Stops a whole process for a while, as if its PC had lost the network.
 function freeze(pid, on) {
@@ -116,12 +128,35 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   freeze(a.pid, false);
   await until('together again without pressing anything', async () => { const g = await gap(); return g.y.room && !g.y.room.lost && g.x.room.members.length === 1 && g.same && g.gap < 80; }, 30000);
   step('a lost connection comes back by itself');
+  // Closing the window leaves everything running behind it.
+  const visible = () => b.behind('BrowserWindow.getAllWindows()[0].isVisible()');
+  await b.behind('BrowserWindow.getAllWindows()[0].close()');
+  await until('window closed', async () => !await visible(), 3000);
+  await a.js("document.getElementById('toggle').click()");
+  await until('pause reaches a closed window', async () => { const g = await gap(); return g.x.now.paused && g.y.now.paused; }, 3000);
+  await a.js("document.getElementById('toggle').click()");
+  await until('in step with a closed window', async () => { const g = await gap(); return !g.y.now.paused && g.same && g.gap < 80; }, 5000);
+  await b.behind("app.emit('second-instance', {}, ['--updated'])");
+  assert.equal(await visible(), false, 'an update does not open the window');
+  await b.behind("app.emit('second-instance', {}, [])");
+  await until('window open again', visible, 3000);
+  step('the session carries on while the window is closed');
   await b.click('Leave');
   await until('left', async () => !(await b.view()).room && !(await a.view()).room?.members.length);
   step('left the session');
   assert.deepEqual([...a.errors, ...b.errors], []);
   for (const x of [a, b]) assert.doesNotMatch(x.said(), /uncaught/);
   step('no errors in either window or behind it');
+  await a.js("window.jam.do('settings', { background: false })");
+  await a.behind('BrowserWindow.getAllWindows()[0].close()');
+  await b.behind('BrowserWindow.getAllWindows()[0].close()');
+  await until('window closed', async () => !await visible(), 3000);
+  const exit = (x) => kids.find(({ kid }) => kid.pid === x.pid).kid.exitCode;
+  await until('closing quits when that is what you want', () => exit(a) === 0, 8000);
+  assert.equal(exit(b), null);
+  await b.behind('app.quit()');
+  await until('Quit really quits', () => exit(b) === 0, 8000);
+  step('closing and quitting do what Settings says');
   a.close(); b.close();
   await net.destroy();
 })().then(() => 0, (e) => { console.error('FAILED', e.message); return 1; }).then(async (exit) => {

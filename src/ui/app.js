@@ -781,7 +781,7 @@ $('leave').onclick = () => tap('leave');
 $('copy').onclick = () => act('copyCode').then(() => toast('Your code is copied. Send it to your friend.')).catch(() => {});
 $('add').onsubmit = (e) => { e.preventDefault(); if ($('code').value.trim()) act('addFriend', { code: $('code').value }).then(() => { $('code').value = ''; }).catch(() => {}); };
 $('open-settings').onclick = () => {
-  $('s-name').value = v.me.name; $('s-trim').value = v.settings.trim; $('s-share').checked = v.settings.shareLibrary; $('s-auto').checked = v.settings.autoJoin; $('s-rejoin').checked = v.settings.rejoin;
+  $('s-name').value = v.me.name; $('s-trim').value = v.settings.trim; $('s-share').checked = v.settings.shareLibrary; $('s-auto').checked = v.settings.autoJoin; $('s-rejoin').checked = v.settings.rejoin; $('s-background').checked = v.settings.background;
   $('s-lyrics').checked = v.settings.lyrics !== false;
   $('s-winter').checked = v.settings.winter !== false;
   $('s-season').hidden = Date.now() >= WINTER_ENDS;
@@ -789,7 +789,7 @@ $('open-settings').onclick = () => {
   $('settings').showModal();
 };
 $('s-trim').oninput = () => { $('s-trim-out').textContent = `${$('s-trim').value} ms`; tap('settings', { trim: Number($('s-trim').value) }); };
-$('settings').onclose = () => tap('settings', { name: $('s-name').value, shareLibrary: $('s-share').checked, autoJoin: $('s-auto').checked, rejoin: $('s-rejoin').checked, winter: $('s-winter').checked, lyrics: $('s-lyrics').checked });
+$('settings').onclose = () => tap('settings', { name: $('s-name').value, shareLibrary: $('s-share').checked, autoJoin: $('s-auto').checked, rejoin: $('s-rejoin').checked, background: $('s-background').checked, winter: $('s-winter').checked, lyrics: $('s-lyrics').checked });
 document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.target.closest('input,button,dialog')) { e.preventDefault(); tap('toggle'); } });
 
 window.jam.onView((x) => { const old = real(); v = x; rename(old); settle(); render(); });

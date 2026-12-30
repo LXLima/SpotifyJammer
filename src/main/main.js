@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, dialog, ipcMain, safeStorage, clipboard } = require('electron');
+const { app, BrowserWindow, Menu, Tray, dialog, ipcMain, safeStorage, clipboard } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -15,6 +15,7 @@ const { cleanTracks, PLAYLIST, TRACK, num, str } = require('./wire');
 
 // A second copy with its own identity, for trying both sides on one PC during development.
 const dev = !app.isPackaged;
+const quiet = dev && !!process.env.JAMMER_QUIET; // tests stay out of sight
 if (dev && process.env.JAMMER_PROFILE) app.setPath('userData', path.resolve(process.env.JAMMER_PROFILE));
 else if (!app.requestSingleInstanceLock()) app.exit(0);
 
@@ -27,6 +28,47 @@ process.on('uncaughtException', (e) => {
 });
 
 let win, store, net, room, bridge, library, updater, lyrics, note = null;
+
+// ---- in the background ----
+// Closing the window only puts it away. The app and its session go on, as an icon by the clock.
+const ICON = path.join(__dirname, '../ui/tray.ico');
+let tray = null, away = false, quitting = false;
+function showTray() {
+  const on = store.get('background') && !quiet;
+  if (on && !tray) {
+    tray = new Tray(ICON);
+    tray.setToolTip('SpotifyJammer');
+    tray.on('click', show);
+    tray.on('balloon-click', show);
+    tray.on('right-click', () => tray.popUpContextMenu(Menu.buildFromTemplate([
+      { label: 'Open SpotifyJammer', click: show },
+      ...(room.role ? [{ label: 'Leave session', click: () => room.leave() }] : []),
+      { type: 'separator' },
+      { label: 'Quit', click: () => app.quit() },
+    ])));
+  } else if (!on && tray) { tray.destroy(); tray = null; }
+}
+function putAway(e) {
+  if (quitting || !(tray || quiet) || !store.get('background')) return;
+  e.preventDefault();
+  away = true;
+  win.hide();
+  if (!store.get('toldAway')) { store.set('toldAway', true); tell('SpotifyJammer is still running', 'You will find it by the clock. Right-click it there to quit.'); }
+}
+function show() {
+  if (!win) return;
+  const was = away;
+  away = false;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  if (was && bridge.status === 'closed') bridge.launch().catch(() => {}); // as when the app is opened
+}
+// Something the window would have shown.
+function tell(title, content) {
+  if (away) tray?.displayBalloon({ title, content, icon: ICON, iconType: 'custom' });
+  else win?.flashFrame(true);
+}
 
 function identity() {
   const sealed = store.get('seed');
@@ -66,7 +108,7 @@ function view() {
       members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift, ready: m.ready !== false })),
     },
     problem: room.problem || note,
-    settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin'), rejoin: store.get('rejoin'), winter: store.get('winter'), lyrics: store.get('lyrics') },
+    settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin'), rejoin: store.get('rejoin'), background: store.get('background'), winter: store.get('winter'), lyrics: store.get('lyrics') },
     queue: queueState(),
     copies: Object.keys(store.get('copies')),
     app: { version: app.getVersion(), update: updater && { state: updater.state, version: updater.version, percent: updater.percent, seconds: updater.seconds } },
@@ -142,13 +184,14 @@ const actions = {
   settings: (s) => {
     if (typeof s.name === 'string' && s.name.trim()) { store.set('name', str(s.name.trim(), 40)); net.rename(store.get('name')); }
     if (Number.isFinite(s.trim)) { store.set('trim', num(s.trim, -500, 500)); room.sync.trim = store.get('trim'); }
-    for (const k of ['shareLibrary', 'autoJoin', 'rejoin', 'winter', 'lyrics']) if (typeof s[k] === 'boolean') store.set(k, s[k]);
+    for (const k of ['shareLibrary', 'autoJoin', 'rejoin', 'background', 'winter', 'lyrics']) if (typeof s[k] === 'boolean') store.set(k, s[k]);
+    showTray();
   },
 };
 
 async function start() {
   store = new Store(path.join(app.getPath('userData'), 'jammer.json'), {
-    name: '', token: crypto.randomBytes(8).toString('hex'), friends: {}, port: 0, trim: 0, shareLibrary: true, autoJoin: false, rejoin: true, winter: true, lyrics: true, triedUpdate: null, copies: {} });
+    name: '', token: crypto.randomBytes(8).toString('hex'), friends: {}, port: 0, trim: 0, shareLibrary: true, autoJoin: false, rejoin: true, background: true, toldAway: false, updatedAway: false, winter: true, lyrics: true, triedUpdate: null, copies: {} });
   if (store.damaged) note = 'Your settings could not be read, so you have a new friend code. Send it to your friend.';
   store.set('token', store.get('token'));
   const Player = dev && process.env.JAMMER_PLAYER ? require(path.resolve(process.env.JAMMER_PLAYER)) : Bridge;
@@ -164,9 +207,9 @@ async function start() {
   net.on('change', () => { clearTimeout(saving); saving = setTimeout(saveFriends, 1000); push(); });
   net.on('dial-failed', push);
   room.on('change', () => { updater?.installIfFree(); push(); });
-  room.on('invite', (id) => { if (store.get('autoJoin') && !room.role) room.join(id); else win?.flashFrame(true); });
+  room.on('invite', (id) => { if (store.get('autoJoin') && !room.role) room.join(id); else tell(`${net.friends[id]?.name || 'A friend'} wants to listen together`, 'Click here to open SpotifyJammer and join.'); });
   let asking = 0;
-  net.on('change', () => { if (net.requests.size > asking) win?.flashFrame(true); asking = net.requests.size; });
+  net.on('change', () => { if (net.requests.size > asking) tell(`${[...net.requests.values()].pop().name} wants to be friends`, 'Click here to open SpotifyJammer and answer.'); asking = net.requests.size; });
   bridge.on('state', push);
   bridge.on('status', async (s) => {
     push();
@@ -182,8 +225,12 @@ async function start() {
     try { return { data: await actions[name](args || {}) }; } catch (err) { return { error: err.message }; } finally { push(); }
   });
 
-  const quiet = dev && !!process.env.JAMMER_QUIET; // tests stay out of sight
+  // An update that came in while the window was away must not make it pop up.
+  away = store.get('updatedAway') && store.get('background') && process.argv.includes('--updated');
+  store.set('updatedAway', false);
+  showTray();
   win = new BrowserWindow({
+    show: !away, paintWhenInitiallyHidden: !away, // or it would go on animating unseen
     ...(quiet && { show: false, focusable: false, skipTaskbar: true, x: -6000, y: 0 }),
     width: 1180, height: 780, minWidth: 720, minHeight: 540, backgroundColor: '#17181b', autoHideMenuBar: true, title: 'SpotifyJammer',
     titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#d5d6da', height: 36 },
@@ -192,30 +239,32 @@ async function start() {
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('focus', () => win.flashFrame(false));
+  win.on('close', putAway);
   win.on('closed', () => { win = null; });
   await win.loadFile(path.join(__dirname, '../ui/index.html'));
   // The address of the releases is written into packaged builds, so only those can update.
   if (fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) {
-    updater = new Updater({ engine: require('electron-updater').autoUpdater, busy: () => !!room.role, current: app.getVersion(), tried: store.get('triedUpdate') });
-    updater.on('attempt', (v) => store.set('triedUpdate', v));
+    updater = new Updater({ engine: require('electron-updater').autoUpdater, busy: () => !!room.role, unseen: () => away, current: app.getVersion(), tried: store.get('triedUpdate') });
+    updater.on('attempt', (v) => { store.set('triedUpdate', v); store.set('updatedAway', away); });
     net.on('friend-version', (_id, version) => updater.nudge(version));
     updater.on('change', push);
     updater.start();
   }
   // Opened from here, Spotify is ready to be controlled. One that is running is left alone.
-  bridge.once('status', (s) => { if (s === 'closed') bridge.launch().catch(() => {}); });
+  bridge.once('status', (s) => { if (s === 'closed' && !away) bridge.launch().catch(() => {}); });
   bridge.start();
   net.start().catch((e) => { note = `Could not reach the peer network: ${e.message}`; }).finally(push);
 }
 
-app.on('second-instance', () => { if (win) { win.restore(); win.focus(); } });
+app.on('second-instance', (_e, argv) => { if (!argv.includes('--updated')) show(); });
 app.whenReady().then(start).catch((e) => { dialog.showErrorBox('SpotifyJammer could not start', e.message); app.exit(1); });
 app.on('window-all-closed', () => app.quit());
-let quitting = false;
 app.on('before-quit', (e) => {
   if (quitting || !net) return;
   quitting = true;
   e.preventDefault();
+  tray?.destroy();
+  tray = null;
   if (saving) saveFriends();
   updater?.stop(); // first: leaving the room would otherwise count as a good moment to update
   room.close();
