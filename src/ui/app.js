@@ -179,6 +179,110 @@ function lane() {
   heard = r.last?.rev ?? null;
 }
 
+// ---- a moment ahead of Spotify ----
+// Spotify needs a while to skip, and then reports the new song before the queue behind it. So a
+// change shows right away, and stays until Spotify agrees or clearly does something else.
+let fact = null; // what was reported last
+let hop = null; // { track, upcoming, via: songs we may still see on the way, at, until }
+let hopTimer;
+const past = []; // the songs before this one, for Previous
+const agrees = (list, guess) => !guess.length || (list.length > 0 && guess.every((t, i) => i >= list.length || list[i].uri === t.uri));
+
+function ahead(x) {
+  const n = x.now; const time = Date.now();
+  if (hop && (x.spotify !== 'ready' || !n?.track || n.ad || time > hop.until)) hop = null;
+  if (!hop) return x;
+  const here = n.track.uri === hop.track.uri;
+  if (!here && !hop.via.has(n.track.uri)) { hop = null; return x; }
+  // Even when all is well we watch a little longer: the old queue may still come by.
+  if (here && !hop.landed) { hop.landed = true; hop.until = Math.min(hop.until, time + 900); }
+  if (here && agrees(n.upcoming, hop.upcoming) && !hop.via.has(n.track.uri)) return x;
+  const where = here && !hop.via.has(n.track.uri) ? {} : { paused: false, position: time - hop.at, ts: time };
+  return { ...x, now: { ...n, track: hop.track, upcoming: hop.upcoming, ...where } };
+}
+function update(x = fact) {
+  const old = real(); const was = v?.now?.track;
+  fact = x;
+  v = ahead(x);
+  const t = v.now?.track;
+  if (was && t && was.uri !== t.uri) {
+    // The next song began by itself, or your friend skipped, and the queue still has to follow.
+    if (!hop && old[0]?.uri === t.uri && v.now.upcoming[0]?.uri === t.uri) { hop = { track: t, upcoming: old.slice(1), via: new Set(), landed: true, at: Date.now(), until: Date.now() + 900 }; v = ahead(x); }
+    if (past[past.length - 1]?.uri === t.uri) past.pop(); else past.push(was);
+    if (past.length > 30) past.shift();
+  }
+  clearTimeout(hopTimer);
+  if (hop) hopTimer = setTimeout(update, hop.until - Date.now() + 5);
+  rename(old); settle(); render();
+  prepare([...upNext().slice(0, 3), past[past.length - 1]].map((s) => s?.image).filter(Boolean));
+}
+function foresee(track, upcoming, ms = 4000) {
+  if (!track?.name || v.spotify !== 'ready' || v.now?.ad) return;
+  const via = hop?.via || new Set();
+  via.add(v.now.track.uri);
+  hop = { track, upcoming, via, at: Date.now(), until: Date.now() + ms };
+  jump = null;
+  update();
+}
+const giveUp = () => { hop = null; update(); };
+function skip() {
+  back = 0;
+  const [t] = upNext(); const list = [...real()];
+  if (t) { const i = spot(list, t); if (i >= 0) list.splice(i, 1); foresee(t, list); }
+  act('next').catch(giveUp);
+}
+// Like Spotify: a song that has been going for a while starts over first.
+function previous() {
+  back = Date.now();
+  const t = v.now?.track; const list = [...real()];
+  if (t && playhead() > 3000) { jump = { ms: 0, at: back, uri: t.uri }; frame(); sing(); } else if (t && past.length) {
+    const i = list.findIndex((x) => !x.queued);
+    list.splice(i < 0 ? list.length : i, 0, { ...t, uid: '', queued: false });
+    foresee(past[past.length - 1], list, 2000);
+  }
+  act('previous').catch(giveUp);
+}
+
+// ---- reactions: six beads on the cord, or the keys 1 to 6 ----
+let reachable = false; // someone is there to see them
+let reacted = 0;
+let offered;
+const others = () => (v?.room ? [...v.room.members, ...v.room.away] : []);
+function beads() {
+  const on = !!v.room && v.room.members.length > 0 && !v.room.lost;
+  draw('beads', Object.keys(v.reactions), $('beads'), () => Object.entries(v.reactions).map(([e, name], i) => {
+    const b = btn(e, () => { move(b, [{ scale: 0.7 }, { scale: 1 }], 380); send(e); });
+    b.title = `${name} (${i + 1})`; b.setAttribute('aria-label', name); b.style.setProperty('--i', i);
+    return b;
+  }));
+  $('beads').inert = !on;
+  $('lane').classList.toggle('reachable', on);
+  if (on && !reachable) offer(7000);
+  reachable = on;
+}
+// Bring the beads out for a moment, so that they are found, and at hand for an answer.
+function offer(ms) {
+  $('lane').classList.add('offer');
+  clearTimeout(offered);
+  offered = setTimeout(() => $('lane').classList.remove('offer'), ms);
+}
+let toldOld = '';
+function send(e) {
+  if (!reachable || performance.now() - reacted < 110) return;
+  reacted = performance.now();
+  react(e, $('here'), true); // right away: nothing to wait for
+  tap('react', { e });
+  const old = v.room.members.find((m) => !m.reacts);
+  if (old && toldOld !== old.id) { toldOld = old.id; toast(`${old.name} needs a newer SpotifyJammer to see reactions. It updates by itself after this session.`); }
+}
+window.jam.onReaction(({ e, by }) => {
+  const i = others().findIndex((m) => m.id === by);
+  if (i < 0) return;
+  react(e, $('there').children[i], false);
+  offer(4000);
+  say(`${others()[i].name}: ${v.reactions[e]}`);
+});
+
 function tabs() {
   const owners = v.friends.filter((f) => f.online);
   if (!['next', 'lyrics', 'me'].includes(tab) && !owners.some((f) => f.id === tab)) { tab = 'next'; open = null; }
@@ -737,7 +841,7 @@ function reconnected() {
   else if (tab === 'me' && !open) load(tab);
 }
 
-function render() { if (!v) return; winter(Date.now() < WINTER_ENDS && v.settings.winter !== false); reconnected(); version(); people(); notice(); now(); lane(); tabs(); pane(); }
+function render() { if (!v) return; winter(Date.now() < WINTER_ENDS && v.settings.winter !== false); reconnected(); version(); people(); notice(); now(); lane(); beads(); tabs(); pane(); }
 
 // Where the song is right now. After a jump, trust the jump until the player reports it.
 let jump = null;
@@ -775,8 +879,8 @@ const barAt = () => ($('bar').value / 1000) * (v.now?.track?.duration || 0);
 $('bar').oninput = () => { dragging = true; $('bar').style.setProperty('--p', $('bar').value / 1000); $('elapsed').textContent = clock(barAt()); };
 $('bar').onchange = () => { dragging = false; seek(barAt()); };
 $('toggle').onclick = () => tap('toggle');
-$('next').onclick = () => tap('next');
-$('prev').onclick = () => { back = Date.now(); tap('previous'); };
+$('next').onclick = skip;
+$('prev').onclick = previous;
 $('leave').onclick = () => tap('leave');
 $('copy').onclick = () => act('copyCode').then(() => toast('Your code is copied. Send it to your friend.')).catch(() => {});
 $('add').onsubmit = (e) => { e.preventDefault(); if ($('code').value.trim()) act('addFriend', { code: $('code').value }).then(() => { $('code').value = ''; }).catch(() => {}); };
@@ -791,6 +895,11 @@ $('open-settings').onclick = () => {
 $('s-trim').oninput = () => { $('s-trim-out').textContent = `${$('s-trim').value} ms`; tap('settings', { trim: Number($('s-trim').value) }); };
 $('settings').onclose = () => tap('settings', { name: $('s-name').value, shareLibrary: $('s-share').checked, autoJoin: $('s-auto').checked, rejoin: $('s-rejoin').checked, background: $('s-background').checked, winter: $('s-winter').checked, lyrics: $('s-lyrics').checked });
 document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.target.closest('input,button,dialog')) { e.preventDefault(); tap('toggle'); } });
+document.addEventListener('keydown', (e) => {
+  if (!v || e.ctrlKey || e.altKey || e.metaKey || !/^[1-9]$/.test(e.key) || e.target.closest('input:not([type=range]),dialog')) return;
+  const one = Object.keys(v.reactions)[e.key - 1];
+  if (one) send(one);
+});
 
-window.jam.onView((x) => { const old = real(); v = x; rename(old); settle(); render(); });
-act('view').then((x) => { v = x; render(); }).catch(() => {});
+window.jam.onView(update);
+act('view').then(update).catch(() => {});

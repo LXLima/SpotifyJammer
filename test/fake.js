@@ -35,7 +35,10 @@ class FakePlayer extends EventEmitter {
     if (this.gone) return;
     // The real client announces a new song before its queue has caught up.
     if (this.messy && this.lastPlay && this.lastPlay !== this.plays) {
-      const s = this.snap(); s.upcoming.unshift({ ...s.track, uid: this.playing.uid || '', queued: !!this.playing.queued }); this.state = s;
+      const s = this.snap();
+      if (this.wentBack) s.upcoming.splice(this.queue.length, 1); else s.upcoming.unshift({ ...s.track, uid: this.playing.uid || '', queued: !!this.playing.queued });
+      this.wentBack = false;
+      this.state = s;
       setTimeout(() => this.emit('state', s), this.event);
       setTimeout(() => { this.state = this.snap(); this.emit('state', this.state); }, this.event + 120);
       this.lastPlay = this.plays;
@@ -82,6 +85,14 @@ class FakePlayer extends EventEmitter {
     const found = uid && [...this.queue, ...this.list.slice(this.index + 1)].some((t) => t.uid === uid && t.uri === uri);
     if (uri && !found && this.playing.uri === uri) return;
     this._advance(uri, found ? uid : undefined);
+  }
+  // Like the real client: a song that has been going for a while starts over first.
+  async previous() {
+    this.log.push('previous');
+    await this.lag();
+    if (this.pos() > 3000 || !this.index) { this._set({ position: 0 }); return; }
+    this.plays++; this.index--; this.wentBack = true;
+    this._set({ playing: this.list[this.index], position: 0, paused: false });
   }
   async setQueue(uris, replaceAll = false) {
     this.log.push('setQueue');

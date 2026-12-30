@@ -86,6 +86,20 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   step(`pause from friend reached both within ${Date.now() - t0} ms (including test polling)`);
   await wait(300); await b.js("document.getElementById('toggle').click()");
   await until('resume on both', async () => { const g = await gap(); return !g.x.now.paused && !g.y.now.paused; }, 3000);
+  // Reactions: with a key on one side, with a click on the other, and nothing stays behind.
+  const watch = (x) => x.js("(()=>{window.seen=[];new MutationObserver((l)=>l.forEach((m)=>m.addedNodes.forEach((n)=>window.seen.push([n.textContent,Date.now()])))).observe(document.getElementById('air'),{childList:true})})()");
+  await Promise.all([watch(a), watch(b)]);
+  const seen = (x) => x.js('window.seen');
+  await b.js("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'2',bubbles:true}))");
+  await until('reaction on both', async () => (await seen(a)).length === 1 && (await seen(b)).length === 1, 2000);
+  const [[[e1, at1]], [[e2, at2]]] = await Promise.all([seen(a), seen(b)]);
+  assert.deepEqual([e1, e2], ['🔥', '🔥']);
+  await wait(350); await a.shot('3-reaction.png');
+  await a.js("document.querySelectorAll('#beads button')[1].click()");
+  await until('both sent the same one', async () => (await seen(a)).length === 13 && (await seen(b)).length === 13, 2000);
+  await wait(250); await a.shot('3-cheer.png');
+  await until('nothing left behind', async () => (await Promise.all([a, b].map((x) => x.js("document.getElementById('air').childElementCount")))).join() === '0,0', 4000);
+  step(`reactions fly on both sides, ${at1 - at2} ms after the key`);
   await b.click("Ana's playlists");
   await until('list', () => b.js("document.getElementById('pane').innerText.includes('Late drives')"));
   await b.js("document.querySelector('#pane .row').click()");
@@ -116,14 +130,34 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   await until('moved on both', async () => (await next(a))[0].uri === x1.uri && await same());
   assert.equal((await a.view()).now.track.name, 'Halogen');
   step('friend reordered the queue without disturbing the song');
+  // The same from the window of whoever does not lead, first the host and then the guest.
+  for (const [who, x, y] of [['host', a, b], ['guest', b, a]]) {
+    if (who === 'guest') {
+      await a.behind("globalThis.fakeSpotify.playContext('', 'spotify:track:' + 'A'.padEnd(22, '0')); 0");
+      await until('the host leads', async () => { const w = await b.view(); return w.room.dj !== w.me.id && w.now.track.name === 'Paper Lanterns'; });
+    }
+    assert.notEqual((await x.view()).room.dj, (await x.view()).me.id);
+    const press = (n, label) => x.js(`document.querySelectorAll('.q')[${n}].querySelector('[title="${label}"]').click()`);
+    await x.click('Up next');
+    await until('the same queue in both windows', same);
+    const [q0, q1, q2] = await next(x);
+    await press(1, 'Remove');
+    await until(`${who} removed a song`, async () => { const [m, n] = await Promise.all([next(x), next(y)]); return [m, n].every((l) => l[0].uri === q0.uri && l[1].uri === q2.uri); }, 5000);
+    await wait(300);
+    await press(1, 'Play next');
+    await until(`${who} moved a song`, async () => { const [m, n] = await Promise.all([next(x), next(y)]); return [m, n].every((l) => l[0].uri === q2.uri && l[1].uri === q0.uri); }, 5000);
+    assert.ok(q1);
+  }
+  step('whoever does not lead can change the queue just as well');
   await b.click('Lyrics');
   await wait(500); await b.shot('4-lyrics.png');
   await b.click('Up next');
   await wait(400); await b.shot('5-queue.png');
+  const { name: before } = (await b.view()).now.track;
   freeze(a.pid, true);
   await until('connection lost', async () => (await b.view()).room?.lost, 25000);
   await b.js("document.getElementById('next').click()");
-  await until('the friend plays on alone', async () => { const { now } = await b.view(); return now.track.name !== 'Halogen' && !now.paused; }, 3000);
+  await until('the friend plays on alone', async () => { const { now } = await b.view(); return now.track.name !== before && !now.paused; }, 3000);
   await b.shot('6-lost.png');
   freeze(a.pid, false);
   await until('together again without pressing anything', async () => { const g = await gap(); return g.y.room && !g.y.room.lost && g.x.room.members.length === 1 && g.same && g.gap < 80; }, 30000);
@@ -141,9 +175,42 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   await b.behind("app.emit('second-instance', {}, [])");
   await until('window open again', visible, 3000);
   step('the session carries on while the window is closed');
+  // Skipping shows at once, however slow Spotify is, and nothing old flashes by afterwards.
+  await b.behind('Object.assign(globalThis.fakeSpotify, { lagRange: [250, 350], messy: true }); 0');
+  // Picks a song that is not up anyway, and so leads.
+  const { track: on, upcoming: [soon] } = (await b.view()).now;
+  const pick = [...'ABCD'].map((x) => `spotify:track:${x.padEnd(22, '0')}`).find((u) => ![on.uri, soon.uri].includes(u));
+  await b.behind(`globalThis.fakeSpotify.playContext('', '${pick}'); 0`);
+  await until('the friend leads', async () => { const x = await b.view(); return x.room.dj === x.me.id && x.now.track.uri === pick && (await a.view()).now.track.uri === pick; }, 8000);
+  await wait(1500);
+  const look = "[document.getElementById('title').textContent, ...[...document.querySelectorAll('.q b')].slice(0, 3).map((x) => x.textContent)].join(' > ')";
+  // Presses a button, and lists everything the window showed from then on.
+  const press = (x, id, times, ms = 2600) => x.js(`(async()=>{const look=()=>${look};const seen=[look()];const see=()=>{const x=look();if(x!==seen.at(-1))seen.push(x)};
+    const t=setInterval(see,4);for(let i=0;i<${times};i++){document.getElementById('${id}').click();see();if(i<${times - 1})await new Promise(r=>setTimeout(r,120))}const quick=seen.length;await new Promise(r=>setTimeout(r,${ms}));clearInterval(t);return{quick,seen}})()`);
+  const instant = async (x, id, times) => {
+    const { quick, seen: views } = await press(x, id, times);
+    assert.equal(quick, times + 1, `${id} shows at once: ${JSON.stringify(views)}`);
+    assert.equal(views.length, times + 1, `${id} shows nothing else on the way: ${JSON.stringify(views)}`);
+  };
+  await a.behind('Object.assign(globalThis.fakeSpotify, { messy: true }); 0');
+  await a.click('Up next');
+  const other = press(a, 'nothing', 0);
+  await instant(b, 'next', 1);
+  assert.equal((await other).seen.length, 2, `the friend sees one clean change: ${JSON.stringify((await other).seen)}`);
+  await instant(b, 'next', 2);
+  await instant(b, 'prev', 1);
+  await until('both on that song', async () => { const g = await gap(); return g.same; }, 5000);
+  step('skipping and going back show at once, song and queue together');
   await b.click('Leave');
   await until('left', async () => !(await b.view()).room && !(await a.view()).room?.members.length);
   step('left the session');
+  await wait(1500); // the queue from before the session is put back
+  await instant(b, 'next', 1);
+  await instant(b, 'prev', 1);
+  const alone = press(b, 'nothing', 0, 3500);
+  await b.behind('{ const p = globalThis.fakeSpotify; p._set({ position: p.playing.duration - 800 }); } 0');
+  assert.equal((await alone).seen.length, 2, `a song that ends makes one clean change: ${JSON.stringify((await alone).seen)}`);
+  step('alone it is just as quick, and a song that ends moves the queue in one go');
   assert.deepEqual([...a.errors, ...b.errors], []);
   for (const x of [a, b]) assert.doesNotMatch(x.said(), /uncaught/);
   step('no errors in either window or behind it');

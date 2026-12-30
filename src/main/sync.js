@@ -78,6 +78,8 @@ class Sync extends EventEmitter {
     this.landed = 0; this.sent = new Set(); this.adrift = 0; this.ad = false; this.arrived = true;
     this.passed = new Map(); this.aims = []; this.trackCmd = null; clearTimeout(this.trackTimer); this.trackSince = Date.now();
     this.away = null; this.givenUp = null; this.nextUp = []; this.speedAt = 0; this.fast = 0;
+    this.before = []; // the songs we had, for Previous
+    this.rewind = null; // the turn that our Spotify can go back to by itself, and from which song
     // The same song can come twice in a row, so songs are counted: turn is how often the
     // timeline moved on, plays how often our player did, settled which play went with which turn.
     this.turn = 0; this.plays = 0; this.settled = {}; this.rolled = null; this.backAt = 0; this.cause = null;
@@ -91,14 +93,14 @@ class Sync extends EventEmitter {
   async _do(name, ...args) {
     this.busy++;
     const { session, sent: log } = this;
-    const moves = name === 'next' || name === 'play';
+    const moves = ['next', 'play', 'previous'].includes(name);
     if (moves) this.arrived = false;
     const mine = moves ? (this.trackCmd = { at: Date.now() }) : null;
     const target = this.pending?.track;
     const seek = name === 'seek' || name === 'play';
     if (seek) this.lastSeek = Date.now();
-    if (seek || moves) this.aims = [...this.aims.slice(-4), { at: Date.now(), to: name === 'play' ? args[1] : name === 'next' ? 0 : args[0] }];
-    const effect = ['pause', 'resume', 'next', 'play'].includes(name) ? { ...this.pending } : {};
+    if (seek || moves) this.aims = [...this.aims.slice(-4), { at: Date.now(), to: name === 'play' ? args[1] : name === 'seek' ? args[0] : 0 }];
+    const effect = ['pause', 'resume', 'next', 'play', 'previous'].includes(name) ? { ...this.pending } : {};
     log.add(effect);
     const sent = this.player[name](...args).finally(() => {
       this.busy--;
@@ -132,7 +134,10 @@ class Sync extends EventEmitter {
   }
 
   _newTurn(old, tl) {
-    if (old && old.track.uri !== tl.track.uri) this.passed.set(old.track.uri, Date.now());
+    if (old && old.track.uri !== tl.track.uri) {
+      this.passed.set(old.track.uri, Date.now());
+      if (this.before.at(-1)?.uri === tl.track.uri) this.before.pop(); else this.before = [...this.before.slice(-29), old.track];
+    }
     this.passed.delete(tl.track.uri);
     this.turn++;
     this.cause = tl.kind;
@@ -188,7 +193,11 @@ class Sync extends EventEmitter {
     }
     if (!this.tl) { this._propose('select', s); return; }
     if (this.pending) {
-      if (!this._done(s)) return; // our own command is still landing; _tick handles the timeout
+      if (!this._done(s)) { // our own command is still landing; _tick handles the timeout
+        const { rewind } = this;
+        if (rewind?.sent && rewind.turn === this.turn && ![rewind.from, this.tl.track.uri].includes(s.track.uri)) { this.pending = null; this._run(); } // Spotify remembers another way back
+        return;
+      }
       this.pending = null;
       this._run();
       return;
@@ -316,6 +325,8 @@ class Sync extends EventEmitter {
     if (songs && old?.turn) intent.turn = `${this.selfId.slice(0, 6)}.${Date.now().toString(36)}.${this.turn}`;
     // Spotify announces a new song before its queue has moved on; do not list it as next.
     if (songs && kind !== 'skip' && intent.upcoming[0]?.uri === s.track.uri && old?.upcoming[0]?.uri === s.track.uri) intent.upcoming = old.upcoming.slice(1);
+    // The same goes for the way back: the song we came from is next again.
+    if (kind === 'select' && !over.track && old && s.track.uri === this.before.at(-1)?.uri && intent.upcoming[0]?.uri !== old.track.uri) intent.upcoming = putBack(old);
     const next = applyIntent(old, intent, this.selfId);
     if (!next) return;
     this.tl = next; // assume it will be accepted, so our own client never waits for the network
@@ -339,8 +350,15 @@ class Sync extends EventEmitter {
     this._command('skip', { track: this.tl.upcoming[0], paused: false, position: 0, at: this.hostNow() });
   }
   redo({ paused, position, at }) { const now = this.hostNow(); this._command(paused ? 'pause' : 'resume', { paused, position: position + (paused ? 0 : Math.max(0, now - at)), at: now }); }
-  // The person asked for the previous song, so an earlier one is not a leftover echo.
-  previous() { this.passed.clear(); return this.player.previous(); }
+  // Like in Spotify, a song that has been going for a while starts over first. The way back is
+  // announced at once, like a skip: seen from Spotify's side only, it can look like an echo.
+  previous() {
+    if (positionAt(this.tl, this.hostNow()) > 3000) return this.seek(0);
+    const track = this.before.at(-1);
+    if (!track) { this.passed.clear(); return this.player.previous(); }
+    this.rewind = this.isDj ? { turn: this.turn + 1, from: this.tl.track.uri } : null;
+    this._command('select', { track, upcoming: putBack(this.tl), paused: false, position: 0, at: this.hostNow() });
+  }
   _command(kind, over) {
     const { track, upcoming, paused } = this.tl;
     this._propose(kind, { track, upcoming, paused, position: 0, ts: Date.now() }, over);
@@ -420,6 +438,14 @@ class Sync extends EventEmitter {
         return;
       }
       if (this._changing()) return;
+      const { rewind } = this;
+      if (rewind?.turn === this.turn && !rewind.sent && rewind.from === s.track?.uri && !paused) { // that way our Spotify stays in its playlist
+        rewind.sent = true;
+        this._expect({ track: tl.track.uri, paused: false });
+        await this._do('previous');
+        this.lastSeek = Date.now();
+        return;
+      }
       const i = this._entry(s, tl);
       if (soon && i === 0) return finish();
       if (i >= 0 && !paused && positionAt(tl, this.hostNow()) < 1500) {
@@ -677,6 +703,12 @@ class Sync extends EventEmitter {
   _wake() { this.wakeUp?.(); this.wakeUp = null; this.interrupt?.(); this.interrupt = null; }
 }
 
+// The queue after going back: the current song comes first again, behind what was queued by hand.
+function putBack({ track, upcoming }) {
+  const hand = upcoming.findIndex((t) => !t.queued);
+  const at = hand < 0 ? upcoming.length : hand;
+  return [...upcoming.slice(0, at), { ...track, queued: false }, ...upcoming.slice(at)].slice(0, 30);
+}
 const signature = (list, full) => list.slice(0, 30).map((t) => (full ? `${t.uri} ${t.uid || ''} ${!!t.queued}` : t.uri)).join();
 const starts = (list, head) => head.every((t, i) => list[i]?.uri === t.uri);
 const tally = (uris) => uris.reduce((m, u) => m.set(u, (m.get(u) || 0) + 1), new Map());

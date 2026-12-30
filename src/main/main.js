@@ -9,9 +9,9 @@ const { Network } = require('./network');
 const { Room } = require('./room');
 const { Library } = require('./library');
 const { Bridge } = require('./spotify/bridge');
-const { Updater } = require('./updater');
+const { Updater, newer } = require('./updater');
 const { Lyrics } = require('./lyrics');
-const { cleanTracks, PLAYLIST, TRACK, num, str } = require('./wire');
+const { cleanTracks, PLAYLIST, TRACK, REACTIONS, num, str } = require('./wire');
 
 // A second copy with its own identity, for trying both sides on one PC during development.
 const dev = !app.isPackaged;
@@ -28,6 +28,7 @@ process.on('uncaughtException', (e) => {
 });
 
 let win, store, net, room, bridge, library, updater, lyrics, note = null;
+const versions = {}; // friend -> version of their app
 
 // ---- in the background ----
 // Closing the window only puts it away. The app and its session go on, as an icon by the clock.
@@ -93,20 +94,25 @@ function view() {
   // In a session show the song we are heading for, not what Spotify passes on the way.
   // Until it has started following, right after (re)joining, there is nowhere to head for yet.
   const moving = room.sync.tl && s?.track && !s.ad && s.track.uri !== tl.track.uri;
+  // The queue is the one of whoever leads. Our own Spotify takes it over later, and gives every
+  // entry another uid, with which the others could not find it. Leading ourselves, ours is the
+  // latest, except right after a new song: Spotify reports that before its queue has moved on.
+  const shared = room.sync.tl && s?.track && (!room.sync.isDj || room.sync.owed || (s.upcoming[0]?.uri === tl.track.uri && tl.upcoming[0]?.uri !== tl.track.uri));
   return {
     me: { id: net.id, name: net.name, code: net.code, online: !!net.server?.address?.() },
     spotify: bridge.status,
     now: s && (moving
       ? { track: tl.track, paused: tl.paused, position: room.sync.expected(), ts: Date.now(), ad: false, upcoming: tl.upcoming }
-      : { track: s.track, paused: s.paused, position: s.position, ts: s.ts, ad: s.ad, upcoming: s.upcoming }),
+      : { track: s.track, paused: s.paused, position: s.position, ts: s.ts, ad: s.ad, upcoming: shared ? tl.upcoming : s.upcoming }),
     ...net.list(),
     rtts: Object.fromEntries(Object.keys(net.friends).map((id) => [id, room.rtt(id)])),
     invites: [...room.invites.keys()],
     room: room.role && {
       role: room.role, host: room.host, lost: !!room.lost, away: room.lostFriends().map((id) => ({ id, name: net.friends[id]?.name || 'Friend' })), dj: tl?.dj || null, waiting: tl?.waiting || [], last: tl && { rev: tl.rev, by: tl.by, kind: tl.kind }, drift: room.sync.drift,
       invited: [...(room.invited || [])].filter((id) => !room.members.has(id)),
-      members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift, ready: m.ready !== false })),
+      members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift, ready: m.ready !== false, reacts: dev || newer(versions[id], '0.4.2') })),
     },
+    reactions: REACTIONS,
     problem: room.problem || note,
     settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin'), rejoin: store.get('rejoin'), background: store.get('background'), winter: store.get('winter'), lyrics: store.get('lyrics') },
     queue: queueState(),
@@ -120,7 +126,7 @@ let queued = false;
 function push() {
   if (queued) return;
   queued = true;
-  setTimeout(() => { queued = false; if (win && !win.isDestroyed()) win.webContents.send('view', view()); }, 40);
+  setTimeout(() => { queued = false; if (win && !win.isDestroyed()) win.webContents.send('view', view()); }, 12);
 }
 
 // An entry is a song plus its place in the queue: the same song can be in there twice.
@@ -177,6 +183,7 @@ const actions = {
   queueRemove: (x) => { const e = entry(x); if (e) return edit({ op: 'remove', ...e }); },
   queueMove: (x) => { const e = entry(x); if (e) return edit({ op: 'move', ...e, before: entry(x.before) }); },
   lyrics: ({ uri }) => lyrics.get(uri),
+  react: ({ e }) => { room.react(e); },
   dismissProblem: () => { room.problem = null; note = null; },
   postponeUpdate: () => updater?.postpone(),
   installUpdate: () => updater?.installNow(),
@@ -208,6 +215,8 @@ async function start() {
   net.on('dial-failed', push);
   room.on('change', () => { updater?.installIfFree(); push(); });
   room.on('invite', (id) => { if (store.get('autoJoin') && !room.role) room.join(id); else tell(`${net.friends[id]?.name || 'A friend'} wants to listen together`, 'Click here to open SpotifyJammer and join.'); });
+  room.on('reaction', (e, by) => { if (!away) win?.webContents.send('reaction', { e, by }); });
+  net.on('friend-version', (id, version) => { versions[id] = version; });
   let asking = 0;
   net.on('change', () => { if (net.requests.size > asking) tell(`${[...net.requests.values()].pop().name} wants to be friends`, 'Click here to open SpotifyJammer and answer.'); asking = net.requests.size; });
   bridge.on('state', push);

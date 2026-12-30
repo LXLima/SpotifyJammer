@@ -6,9 +6,10 @@ const crypto = require('crypto');
 const { Sync } = require('./sync');
 const { PeerClock } = require('./clock');
 const { applyIntent, positionAt } = require('./timeline');
-const { cleanIntent, cleanTimeline, cleanQueueEdit, cleanUris, str, num } = require('./wire');
+const { cleanIntent, cleanTimeline, cleanQueueEdit, cleanUris, isReaction, str, num } = require('./wire');
 
 const SAME_ADD = 3000; // two people queueing one song this close together mean the same thing
+const REACTIONS_A_SECOND = 12; // from one person, the rest is dropped
 const PATIENCE = 30 * 60000; // how long a lost connection may take to come back
 
 class Room extends EventEmitter {
@@ -32,6 +33,7 @@ class Room extends EventEmitter {
     this.sync.on('problem', (p) => { this.problem = p; this.emit('change'); });
     this.sync.on('drift', () => this._report());
     this.adds = new Map(); // song -> who queued it last, and when
+    this.reacted = new Map(); // who -> when, during the last second
     this.isReady = this._playerReady();
     this._onStatus = () => this._readiness();
     player.on?.('status', this._onStatus);
@@ -108,6 +110,7 @@ class Room extends EventEmitter {
     clearTimeout(this.membersTimer);
     this.membersTimer = null;
     this.adds.clear();
+    this.reacted.clear();
     this.members.clear();
     this.away.clear();
     this.net.wanted?.clear();
@@ -176,6 +179,22 @@ class Room extends EventEmitter {
   queueEditable() {
     const list = this.sync.isDj ? [] : (this.sync.tl || this.tl)?.upcoming || [];
     return !list.length || list.some((t) => typeof t.uid === 'string') ? { ok: true } : { ok: false, reason: 'Your friend needs SpotifyJammer 0.3.0 to change the queue.' };
+  }
+
+  // ---- reactions: shown when they arrive, and kept nowhere ----
+
+  react(e) {
+    if (!this.role || this.lost || !this._peers().length || !this._mayReact(e, this.net.id)) return false;
+    if (this.role === 'host') this._broadcast({ t: 'react', e, by: this.net.id }); else this.net.send(this.host, { t: 'react', e });
+    return true;
+  }
+  _mayReact(e, by) {
+    if (!isReaction(e)) return false;
+    const now = Date.now();
+    const recent = (this.reacted.get(by) || []).filter((at) => now - at < 1000);
+    if (recent.length >= REACTIONS_A_SECOND) return false;
+    this.reacted.set(by, [...recent, now]);
+    return true;
   }
 
   // ---- whose Spotify is open ----
@@ -257,6 +276,10 @@ class Room extends EventEmitter {
         if (!x.ready) this._handOver(id);
         this._members();
       }
+      if (m.t === 'react' && this._mayReact(m.e, id)) {
+        for (const other of this.members.keys()) if (other !== id) this.net.send(other, { t: 'react', e: m.e, by: id });
+        this.emit('reaction', m.e, id);
+      }
       if (m.t === 'leave') { this.invited.delete(id); this._drop(id); }
     } else if (this.role === 'guest' && id === this.host) {
       if (m.t === 'timeline') {
@@ -267,6 +290,7 @@ class Room extends EventEmitter {
         this.members = new Map(m.list.slice(0, 16).filter(Boolean).map((x) => [str(x.id, 64), { name: str(x.name, 40), drift: Number.isFinite(x.drift) ? x.drift : null, ready: x.ready !== false }]));
         this.emit('change');
       }
+      if (m.t === 'react') { const by = this.members.has(m.by) ? m.by : id; if (by !== this.net.id && this._mayReact(m.e, by)) this.emit('reaction', m.e, by); }
       if (m.t === 'enqueue') { const u = cleanUris(m.uris); if (u.length && this.sync.isDj) this._add(u, id, m.again === true); }
       if (m.t === 'queue-edit') { const e = cleanQueueEdit(m); if (e && this.sync.isDj) this.editQueue(e); }
     }

@@ -15,6 +15,7 @@ or seek on either side and it happens on both, usually within a few hundredths o
 
 - **Stays in step.** The line between the two faces is live: one strand each, lying on top of each other when you hear the same moment, and drifting apart when you don't.
 - **Works from both sides.** Use the buttons in Spotify or the ones in this app. Whoever picks a song or playlist leads, and the other hears that queue. Volume stays your own.
+- **Reactions.** Point at the line between your faces, or press **1** to **6**, and an emoji floats up on both screens. Send the same one together and it bursts.
 - **One queue for both.** Add, drag, reorder and remove songs together. The same song twice is told apart, and adding a repeat asks first.
 - **Your friend's playlists.** Browse them, play from them, and copy one to your own Spotify.
 - **Lyrics** that follow the song. Click a line to jump to it.

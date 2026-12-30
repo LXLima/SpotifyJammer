@@ -4,11 +4,10 @@ const { FakePlayer, track } = require('./fake');
 const NAMES = ['Paper Lanterns', 'Low Tide', 'Second Floor', 'Halogen', 'Long Way Round', 'Copper Wire', 'Night Bus'];
 const songs = NAMES.map((name, i) => ({ ...track(String.fromCharCode(65 + i), 45000 + i * 9000), name, artists: 'Test Band', album: 'Test Songs' }));
 module.exports = class extends FakePlayer {
-  constructor() { super({ lag: [20, 60] }); this.status = 'searching'; this.state = null; this.copied = []; }
+  constructor() { super({ lag: [20, 60] }); this.status = 'searching'; this.state = null; this.copied = []; globalThis.fakeSpotify = this; }
   start() { this.status = 'ready'; this.list = songs; this._set({ playing: songs[0], paused: false, position: 0 }); this.emit('status', 'ready'); }
   close() { this.stop(); }
   async launch() {}
-  async previous() { this._set({ position: 0 }); }
   playList(tracks, index) { return this.play(tracks.slice(index)); }
   playContext(uri, trackUri) { return this.play(songs.slice(songs.findIndex((s) => s.uri === trackUri))); }
   async call(name, a) {

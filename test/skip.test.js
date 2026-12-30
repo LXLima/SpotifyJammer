@@ -47,3 +47,43 @@ describe('skipping quickly', { concurrency: true }, () => {
     });
   }
 });
+
+describe('going back', { concurrency: true }, () => {
+  for (const [name, who, leads] of [['the host, who leads', 'A', false], ['a guest who follows', 'B', false], ['a guest who leads', 'B', true]]) {
+    test(`${name}: the song you came from is next again, for both`, async (t) => {
+      const j = await jam(t);
+      if (leads) { await j.pb.play('3456789'.split('').map((c) => track(c)), 0); await wait(2000); }
+      assert.equal(j[who].sync.isDj, who === 'A' || leads);
+      const first = leads ? 3 : 1;
+      const songs = [1, 2, 3, 4].map((n) => uri(String(first + n)));
+      const next = (room) => room.sync.tl.upcoming.slice(0, 3).map((x) => x.uri);
+      j[who].sync.next();
+      await wait(1200);
+      j[who].sync.next();
+      await wait(1200);
+      j[who].sync.previous();
+      await wait(700);
+      for (const when of ['right away', 'and later on']) {
+        assert.deepEqual([j.pa.playing.uri, j.pb.playing.uri], [songs[0], songs[0]], when);
+        assert.deepEqual([next(j.A), next(j.B)], [songs.slice(1), songs.slice(1)], when);
+        await wait(5000);
+      }
+    });
+  }
+
+  test('a leader stays in their playlist, and a song that has been going for a while starts over', async (t) => {
+    const j = await jam(t);
+    j.A.sync.next();
+    await wait(1500);
+    j.pa.log.length = 0;
+    j.A.sync.previous();
+    await wait(1000);
+    assert.equal(j.pa.playing.uri, uri('1'));
+    assert.deepEqual(j.pa.log.filter((x) => ['play', 'previous'].includes(x)), ['previous']);
+    await wait(3000);
+    j.B.sync.previous();
+    await wait(600);
+    assert.deepEqual([j.pa.playing.uri, j.pb.playing.uri], [uri('1'), uri('1')]);
+    assert.ok(j.pa.pos() < 1500 && j.pb.pos() < 1500, `${j.pa.pos()} and ${j.pb.pos()}`);
+  });
+});
