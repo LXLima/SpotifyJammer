@@ -710,12 +710,15 @@ function version() {
   const u = v.app.update;
   const soon = u?.state === 'installing' && u.seconds > 0;
   const text = { checking: 'checking for updates…', current: 'up to date', failed: 'could not check for updates', downloading: `downloading ${u?.version}, ${u?.percent}%`,
-    ready: v.room ? `${u?.version} installs when you stop listening together` : `${u?.version} is ready and installs when you close the app`,
+    ready: v.room ? `${u?.version} installs when you stop listening together` : `${u?.version} is ready`,
     installing: `installing ${u?.version}, reopening in a moment…` }[u?.state];
   const words = soon ? `Installing ${u.version} in ${u.seconds} s, then reopening` : `Version ${v.app.version}${text ? `: ${text}` : ''}`;
   $('version').setAttribute('aria-live', soon ? 'off' : 'polite'); // not a new announcement every second
-  if (soon && $('not-now').hidden) say(`Version ${u.version} installs in ${u.seconds} seconds and SpotifyJammer reopens. Press Not now to put it off.`);
-  $('not-now').hidden = !soon;
+  if (soon && !$('update').classList.contains('soon')) say(`Version ${u.version} installs in ${u.seconds} seconds and SpotifyJammer reopens. Press Not now to put it off.`);
+  const now = u?.state === 'ready' && !v.room;
+  $('not-now').hidden = !soon && !now;
+  $('not-now').textContent = now ? 'Install now' : 'Not now';
+  $('not-now').onclick = () => tap(now ? 'installUpdate' : 'postponeUpdate');
   $('update').classList.toggle('soon', soon);
   $('update').classList.toggle('busy', soon || u?.state === 'downloading');
   $('progress').style.setProperty('--p', `${soon ? (11 - u.seconds) * 10 : u?.percent || 0}%`);
@@ -775,7 +778,6 @@ $('toggle').onclick = () => tap('toggle');
 $('next').onclick = () => tap('next');
 $('prev').onclick = () => { back = Date.now(); tap('previous'); };
 $('leave').onclick = () => tap('leave');
-$('not-now').onclick = () => tap('postponeUpdate');
 $('copy').onclick = () => act('copyCode').then(() => toast('Your code is copied. Send it to your friend.')).catch(() => {});
 $('add').onsubmit = (e) => { e.preventDefault(); if ($('code').value.trim()) act('addFriend', { code: $('code').value }).then(() => { $('code').value = ''; }).catch(() => {}); };
 $('open-settings').onclick = () => {

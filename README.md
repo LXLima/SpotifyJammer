@@ -74,8 +74,9 @@ changed.
 ## Updates
 
 The app looks for a new version when it opens and every five minutes after that. It downloads it,
-counts down ten seconds, installs and reopens. **Not now** puts it off for an hour, and it never
-interrupts a session. The version and its status are at the bottom left.
+counts down ten seconds, installs and reopens, which takes about 15 seconds. **Not now** puts it off
+for an hour, **Install now** does it right away, and it never interrupts a session. The version and its
+status are at the bottom left.
 
 ## Development
 

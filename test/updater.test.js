@@ -69,7 +69,7 @@ test('an update found on launch installs right away and reopens the app', async 
   await up.start();
   assert.deepEqual([up.state, up.version, up.percent, up.seconds], ['installing', '0.3.1', 41, null]);
   await time.pass(2 * SEC);
-  assert.deepEqual(engine.installs, [['0.3.1', true, true]]);
+  assert.deepEqual(engine.installs, [['0.3.1', false, true]]);
   assert.deepEqual(seen, ['checking', 'downloading', 'downloading', 'ready', 'installing']);
 });
 
@@ -85,7 +85,7 @@ test('an open app finds a new release by itself and counts down', async () => {
   await time.pass(9 * SEC);
   assert.deepEqual([up.seconds, engine.installs.length], [1, 0]);
   await time.pass(SEC);
-  assert.deepEqual(engine.installs, [['0.3.1', true, true]]);
+  assert.deepEqual(engine.installs, [['0.3.1', false, true]]);
   await time.pass(3 * MIN);
   up.installIfFree();
   assert.equal(up.postpone(), false, 'too late');
@@ -175,7 +175,7 @@ test('a second release replaces one that is still waiting', async () => {
   assert.deepEqual([up.state, up.version], ['downloading', '0.3.2']);
   engine.finish();
   await time.pass(11 * SEC);
-  assert.deepEqual(engine.installs, [['0.3.2', true, true]]);
+  assert.deepEqual(engine.installs, [['0.3.2', false, true]]);
 });
 
 test('a check that finishes during the countdown does not touch the installer', async () => {
@@ -191,7 +191,7 @@ test('a check that finishes during the countdown does not touch the installer', 
     open(); await check;
     assert.deepEqual([up.state, engine.downloads], ['installing', ['0.3.1']]);
     await time.pass(10 * SEC);
-    assert.deepEqual(engine.installs, [['0.3.1', true, true]]);
+    assert.deepEqual(engine.installs, [['0.3.1', false, true]]);
   }
 });
 
@@ -237,7 +237,7 @@ test('an installer that does not work cannot keep closing the app', async () => 
   assert.deepEqual([b.up.state, b.engine.installs.length, b.engine.autoInstallOnAppQuit], ['ready', 0, true]);
   b.engine.latest = '0.3.2';
   await b.time.pass(6 * MIN);
-  assert.deepEqual(b.engine.installs, [['0.3.2', true, true]]);
+  assert.deepEqual(b.engine.installs, [['0.3.2', false, true]]);
 });
 
 test('a friend with a newer version causes one check, at most every ten minutes', async () => {
@@ -262,6 +262,29 @@ test('a friend is no news when that version is already waiting', async () => {
   await up.start();
   assert.equal(up.nudge('0.3.1'), false);
   assert.equal(up.nudge('0.3.2'), true);
+});
+
+test('Install now works after a failed attempt and after Not now, but not in a session', async () => {
+  const { up, s, time, engine } = setup({ engine: { latest: '0.3.1' }, tried: '0.3.1' });
+  await up.start();
+  await time.pass(MIN);
+  assert.deepEqual([up.state, engine.installs.length], ['ready', 0], 'not by itself again');
+  s.busy = true;
+  assert.equal(up.installNow(), false);
+  s.busy = false;
+  assert.equal(up.installNow(), true);
+  assert.equal(up.installNow(), false, 'once is enough');
+  await time.pass(2 * SEC);
+  assert.deepEqual(engine.installs, [['0.3.1', false, true]]);
+  const b = setup();
+  await b.up.start();
+  assert.equal(b.up.installNow(), false, 'nothing to install');
+  b.engine.latest = '0.3.1';
+  await b.time.pass(5 * MIN + 3 * SEC);
+  b.up.postpone();
+  assert.equal(b.up.installNow(), true);
+  await b.time.pass(2 * SEC);
+  assert.equal(b.engine.installs.length, 1);
 });
 
 test('stopping cancels everything', async () => {

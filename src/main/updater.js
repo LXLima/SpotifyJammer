@@ -104,9 +104,18 @@ class Updater extends EventEmitter {
   installIfFree() {
     if (this.state === 'installing') { this._interrupted(); return false; }
     // An installer that did not work last time must not close the app again on every launch.
-    // It still gets another chance when the app is closed.
+    // It still gets another chance when the app is closed, or with Install now.
     if (this.stopped || this.state !== 'ready' || this.timers.has('postponed') || this.version === this.tried || this.busy()) return false;
     this._set('installing', { seconds: this.fresh ? null : COUNTDOWN });
+    this._count();
+    return true;
+  }
+
+  // The person asks for it, so an earlier attempt or "Not now" does not matter.
+  installNow() {
+    if (this.stopped || this.state !== 'ready' || this.busy()) return false;
+    this._cancel('postponed');
+    this._set('installing', { seconds: null });
     this._count();
     return true;
   }
@@ -127,7 +136,7 @@ class Updater extends EventEmitter {
       this.handed = true;
       this.tried = this.version;
       this.emit('attempt', this.version);
-      this.engine.quitAndInstall(true, true); // silent, then reopen
+      this.engine.quitAndInstall(false, true); // with a progress window, or the app would just vanish; then reopen
     });
   }
 

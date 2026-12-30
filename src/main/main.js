@@ -137,6 +137,7 @@ const actions = {
   lyrics: ({ uri }) => lyrics.get(uri),
   dismissProblem: () => { room.problem = null; note = null; },
   postponeUpdate: () => updater?.postpone(),
+  installUpdate: () => updater?.installNow(),
   import: ({ owner, uri, name }) => library.import(owner, uri, name),
   settings: (s) => {
     if (typeof s.name === 'string' && s.name.trim()) { store.set('name', str(s.name.trim(), 40)); net.rename(store.get('name')); }
