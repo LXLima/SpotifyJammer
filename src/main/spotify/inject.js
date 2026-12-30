@@ -31,6 +31,10 @@ module.exports = function inject() {
   const registry = findPlatform();
   if (!registry) return 'not-ready';
   const api = (name) => registry.resolve(Symbol.for(name));
+  const need = (service, ...methods) => {
+    if (!methods.every((m) => typeof service?.[m] === 'function')) throw new Error('This version of Spotify does not support that.');
+    return service;
+  };
   let player;
   try { player = api('PlayerAPI'); } catch { return 'not-ready'; }
 
@@ -44,6 +48,8 @@ module.exports = function inject() {
   };
   const playable = (t) => /^spotify:(track|episode):/.test(t?.uri || '');
 
+  const entry = (t, queued) => ({ ...track(t), uid: typeof t.uid === 'string' ? t.uid : '', queued });
+
   const snap = () => {
     const s = player.getState();
     if (!s?.item) return { track: null, paused: true, position: 0, ts: Date.now(), upcoming: [], queued: [], ad: false, buffering: false };
@@ -54,32 +60,85 @@ module.exports = function inject() {
     return {
       track: track(s.item), paused, ts,
       position: s.positionAsOfTimestamp + (paused || s.isBuffering ? 0 : (ts - s.timestamp) * (s.speed || 1)),
-      upcoming: [...queued, ...(q.nextUp || []).filter(playable)].slice(0, 30).map(track),
+      upcoming: [...queued.map((t) => entry(t, true)), ...(q.nextUp || []).filter(playable).map((t) => entry(t, false))].slice(0, 30),
       queued: queued.map((t) => t.uri),
       ad: s.item.type === 'ad' || s.item.uri.startsWith('spotify:ad:'),
       buffering: !!s.isBuffering,
+      speed: Number(s.speed) || 1,
     };
   };
   const push = () => { try { window.__jamEmit?.(JSON.stringify(snap())); } catch (e) { console.warn('jam', e); } };
   const events = player.getEvents();
   events.addListener('update', push);
-  events.addListener('queue_update', push);
+  let settled = null;
+  const onQueue = () => { push(); settled?.(); };
+  events.addListener('queue_update', onQueue);
 
   const origin = { featureIdentifier: 'spotifyjammer', referrerIdentifier: 'spotifyjammer' };
   const flat = (items) => (items || []).flatMap((i) => (i.type === 'folder' ? flat(i.items) : [i]));
   const items = (uris) => uris.map((uri) => ({ uri }));
+  // Spotify loads nothing at all from a list with the same song in it twice, unless every
+  // entry has its own uid.
+  let lists = Math.floor(Math.random() * 0xffff0000);
+  const hex = (n) => n.toString(16).padStart(8, '0');
+  const entries = (uris) => { const list = hex(++lists); return uris.map((uri, i) => ({ uri, uid: list + hex(i) })); };
+
+  // ---- queue edits ----
+  // Spotify matches by uid when both sides have one and by song otherwise, so a uid sent with
+  // an empty uri can never touch another copy of the same song.
+  const exact = ({ uid }) => ({ uri: '', uid });
+  const liveQueue = () => { const q = player.getQueue() || {}; return { queued: q.queued || [], all: [...(q.queued || []), ...(q.nextUp || [])] }; };
+  const locate = (list, e) => (e?.uid ? list.findIndex((t) => t.uid === e.uid && t.uri === e.uri) : -1);
+  // Every edit rewrites the whole queue from Spotify's last known copy. Two at once would undo
+  // each other, so each one waits until Spotify has reported the result of the one before.
+  let editing = Promise.resolve();
+  const within = (promise, ms) => { let timer; return Promise.race([promise, new Promise((r) => { timer = setTimeout(r, ms); })]).finally(() => clearTimeout(timer)); };
+  const edit = (change) => {
+    const mine = editing.then(async () => {
+      const updated = new Promise((r) => { settled = r; });
+      try {
+        const sent = change();
+        if (!sent) return false;
+        await within(sent, 5000);
+        await within(updated, 1500);
+        return true;
+      } finally { settled = null; }
+    });
+    editing = mine.catch(() => {});
+    return mine;
+  };
+
+  // ---- lyrics ----
+  // The address needs a cover image, which only decides the page colours we do not use.
+  const cover = (uri) => {
+    const item = player.getState()?.item;
+    const own = [item, ...liveQueue().all].find((t) => t?.uri === uri);
+    for (const t of [own, item]) {
+      const list = (t?.album?.images?.length ? t.album.images : t?.images) || [];
+      const url = (list.find((i) => i?.label === 'large') || list[0])?.url;
+      if (url) return url;
+    }
+    return '';
+  };
 
   const calls = {
     snap,
     play: ({ uris, index = 0, position = 0, paused = false }) => player.play(
-      { uri: uris[index], pages: [{ items: items(uris) }] }, origin,
+      { uri: uris[index], pages: [{ items: entries(uris) }] }, origin,
       { skipTo: { index }, seekTo: Math.max(0, Math.round(position)), paused, shuffle: false, repeat: 0 }),
-    playContext: ({ uri, trackUri }) => player.play({ uri }, origin, trackUri ? { skipTo: { uri: trackUri } } : {}),
+    playContext: ({ uri, trackUri, uid: trackUid }) => player.play({ uri }, origin, trackUri ? { skipTo: { uri: trackUri, uid: trackUid || undefined } } : {}),
     pause: () => player.pause(),
     resume: () => player.resume(),
     seek: ({ ms }) => player.seekTo(Math.max(0, Math.round(ms))),
-    next: ({ uri }) => {
+    next: ({ uri, uid }) => {
       if (!uri) return player.skipToNext();
+      if (uid) {
+        const { all } = liveQueue();
+        const at = locate(all, { uri, uid });
+        if (at === 0) return player.skipToNext();
+        if (at > 0) return player.skipToNext({ uri, uid });
+        if (player.getState()?.item?.uid === uid) return null; // already there
+      }
       if (player.getState()?.item?.uri === uri) return null;
       const q = player.getQueue() || {};
       const list = [...(q.queued || []), ...(q.nextUp || [])];
@@ -87,8 +146,63 @@ module.exports = function inject() {
       return at > 0 ? player.skipToNext({ uri, uid: list[at].uid }) : player.skipToNext();
     },
     previous: () => player.skipToPrevious(),
-    addToQueue: ({ uris }) => player.addToQueue(items(uris)),
-    setQueue: async ({ uris }) => { await player.clearQueue(); if (uris.length) await player.addToQueue(items(uris)); },
+    setSpeed: ({ speed }) => { need(player, 'setSpeed'); return player.setSpeed(speed); }, // podcasts only
+    addToQueue: ({ uris }) => edit(() => player.addToQueue(items(uris))),
+    setQueue: ({ uris, replaceAll }) => edit(async () => {
+      const old = replaceAll && uris.length ? liveQueue().all.filter((t) => t.uid) : [];
+      await player.clearQueue();
+      if (uris.length) await player.addToQueue(items(uris));
+      if (!old.length) return;
+      // Only after the new songs are in, so the queue is never empty. The songs in front have
+      // to show up first: Spotify edits its last known copy, which would undo the adding.
+      const added = () => { const q = liveQueue().queued.map((t) => t.uri); return uris.every((u, i) => q[i] === u); };
+      for (let i = 0; i < 20 && !added(); i++) await new Promise((r) => setTimeout(r, 100));
+      const rest = liveQueue().all.filter((t) => old.some((o) => o.uid === t.uid));
+      if (added() && rest.length) await player.removeFromQueue(rest.map(exact));
+    }),
+    removeFromQueue: ({ items: gone }) => edit(() => {
+      need(player, 'removeFromQueue');
+      const { all } = liveQueue();
+      const found = (gone || []).filter((e) => locate(all, e) >= 0);
+      return found.length ? player.removeFromQueue(found.map(exact)) : null;
+    }),
+    moveInQueue: ({ item, before }) => edit(() => {
+      need(player, 'reorderQueue');
+      const { queued, all } = liveQueue();
+      const from = locate(all, item);
+      const to = before ? locate(all, before) : queued.length;
+      if (from < 0 || to < 0 || to === from + 1) return null; // gone, or already there
+      if (to === from && (before || !queued.length)) return null;
+      if (before) return player.reorderQueue([exact(item)], { before: exact(before) });
+      // Placed after a hand-queued song it becomes hand-queued too; before the playlist's it would not.
+      const anchor = queued.length ? queued[queued.length - 1] : all[0];
+      return anchor.uid ? player.reorderQueue([exact(item)], { [queued.length ? 'after' : 'before']: exact(anchor) }) : null;
+    }),
+    lyrics: async ({ uri }) => {
+      const id = /^spotify:track:([A-Za-z0-9]{22})$/.exec(uri || '')?.[1];
+      if (!id) return null;
+      let requests;
+      try { requests = api('RequestBuilder'); } catch { /* reported below */ }
+      if (typeof requests?.build !== 'function') throw new Error('This version of Spotify does not share lyrics.');
+      const image = cover(uri);
+      if (!image) throw new Error('Spotify is not ready to show lyrics yet.');
+      let found;
+      try {
+        found = (await requests.build().withHost('https://spclient.wg.spotify.com/color-lyrics/v2')
+          .withPath(`/track/${id}/image/${encodeURIComponent(image)}`)
+          .withQueryParameters({ format: 'json', vocalRemoval: false })
+          .withEndpointIdentifier('/track/{trackId}').send())?.body?.lyrics;
+      } catch (e) {
+        if (e?.status === 404) return null; // Spotify's way of saying this song has none
+        throw new Error(`Spotify could not load the lyrics${e?.status ? ` (${e.status})` : ''}.`);
+      }
+      if (!Array.isArray(found?.lines) || !found.lines.length) return null;
+      return {
+        synced: found.syncType === 'LINE_SYNCED' || found.syncType === 'SYLLABLE_SYNCED',
+        provider: String(found.providerDisplayName || found.provider || ''),
+        lines: found.lines.map((l) => ({ at: Number(l?.startTimeMs) || 0, text: String(l?.words ?? '') })),
+      };
+    },
     me: async () => { const u = await api('UserAPI').getUser(); return { name: u?.displayName || u?.name || '' }; },
     library: async () => {
       const root = await api('RootlistAPI').getContents();
@@ -102,7 +216,7 @@ module.exports = function inject() {
       const r = uri === 'spotify:collection:tracks'
         ? await api('LibraryAPI').getTracks({ offset, limit })
         : await api('PlaylistAPI').getContents(uri, { offset, limit });
-      return { total: r.totalLength ?? r.items.length, count: r.items.length, tracks: r.items.filter(playable).map(track) };
+      return { total: r.totalLength ?? r.items.length, count: r.items.length, tracks: r.items.filter(playable).map((t) => ({ ...track(t), uid: typeof t.uid === 'string' ? t.uid : '' })) };
     },
     createPlaylist: async ({ name }) => {
       const r = await api('RootlistAPI').createPlaylist(name, { before: 'start' });
@@ -112,7 +226,7 @@ module.exports = function inject() {
   };
   window.__jam = {
     call: async (name, args) => (await calls[name](args || {})) ?? null,
-    dispose() { events.removeListener?.('update', push); events.removeListener?.('queue_update', push); },
+    dispose() { events.removeListener?.('update', push); events.removeListener?.('queue_update', onQueue); },
   };
   push();
   return 'ready';

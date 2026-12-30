@@ -19,7 +19,10 @@
     <button id="copy" type="button">Copy my code</button>
     <button id="open-settings" type="button" class="quiet">Settings</button>
   </div>
-  <p id="version" role="status"></p>
+  <div id="update">
+    <p id="version" role="status"></p>
+    <button id="not-now" type="button" hidden>Not now</button>
+  </div>
 </aside>
 <main>
   <div id="notice" hidden><p></p><button type="button"></button></div>
@@ -43,7 +46,7 @@
     <div id="scale"><i></i><div id="marks"></div></div>
     <div class="ends"><span>150 ms behind</span><span>in step</span><span>150 ms ahead</span></div>
   </section>
-  <nav id="tabs"><button type="button" data-tab="next">Up next</button><button type="button" data-tab="me">My playlists</button></nav>
+  <nav id="tabs" aria-label="Views"><button type="button" data-tab="next">Up next</button><button type="button" data-tab="me">My playlists</button></nav>
   <section id="pane"></section>
 </main>
 <dialog id="settings">
@@ -54,12 +57,14 @@
     <label for="s-trim">Headphone delay: <output id="s-trim-out"></output></label>
     <input id="s-trim" type="range" min="-500" max="500" step="5">
     <p>Bluetooth headphones play late. If you hear things after your friend does, move this to the right.</p>
+    <label class="check"><input id="s-lyrics" type="checkbox"> Show lyrics</label>
     <label class="check"><input id="s-share" type="checkbox"> Let friends browse and copy my playlists</label>
     <label class="check"><input id="s-auto" type="checkbox"> Join automatically when a friend starts listening together</label>
     <button>Done</button>
   </form>
 </dialog>
 <div id="toast" role="status"></div>
+<div id="say" role="status"></div>
 <script src="app.js"></script>
 </body>
 </html>

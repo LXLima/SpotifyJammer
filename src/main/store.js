@@ -6,12 +6,20 @@ class Store {
   constructor(file, defaults) {
     this.file = file;
     this.data = { ...defaults };
-    let raw = null;
-    try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    if (raw !== null) {
-      try { this.data = { ...defaults, ...JSON.parse(raw) }; } catch {
-        // Never silently replace someone's identity and friends: keep the damaged file.
-        fs.renameSync(file, `${file}.damaged-${Date.now()}`);
+    this.damaged = false;
+    // The last good copy comes second: losing this file means losing identity and friends.
+    for (const name of [file, `${file}.bak`]) {
+      let raw;
+      try { raw = fs.readFileSync(name, 'utf8'); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+      try {
+        const data = JSON.parse(raw);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not settings');
+        this.data = { ...defaults, ...data };
+        this.damaged = false;
+        return;
+      } catch {
+        this.damaged = true;
+        fs.renameSync(name, `${name}.damaged-${Date.now()}`);
       }
     }
   }
@@ -20,6 +28,7 @@ class Store {
   save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(`${this.file}.tmp`, JSON.stringify(this.data, null, 2));
+    try { fs.copyFileSync(this.file, `${this.file}.bak`); } catch { /* first save */ }
     fs.renameSync(`${this.file}.tmp`, this.file);
   }
 }

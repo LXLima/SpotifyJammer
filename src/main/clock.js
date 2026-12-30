@@ -10,7 +10,11 @@ class PeerClock {
   add(sent, remote, received) {
     const rtt = received - sent;
     if (!(rtt >= 0 && rtt < 5000) || !Number.isFinite(remote)) return;
-    this.samples.push({ rtt, offset: remote - (sent + received) / 2 });
+    const offset = remote - (sent + received) / 2;
+    // Two honest samples differ by at most half their round trips. More than that means one of
+    // the PCs had its clock set, and everything measured before is wrong.
+    if (this.samples.some((s) => Math.abs(s.offset - offset) > (s.rtt + rtt) / 2 + 20)) this.samples = [];
+    this.samples.push({ rtt, offset });
     if (this.samples.length > KEEP) this.samples.shift();
     const best = [...this.samples].sort((a, b) => a.rtt - b.rtt).slice(0, Math.max(1, Math.ceil(this.samples.length / 4)));
     this.offset = median(best.map((s) => s.offset));

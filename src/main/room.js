@@ -6,7 +6,9 @@ const crypto = require('crypto');
 const { Sync } = require('./sync');
 const { PeerClock } = require('./clock');
 const { applyIntent, positionAt } = require('./timeline');
-const { cleanIntent, cleanTimeline, str, num, TRACK } = require('./wire');
+const { cleanIntent, cleanTimeline, cleanQueueEdit, cleanUris, str, num } = require('./wire');
+
+const SAME_ADD = 3000; // two people queueing one song this close together mean the same thing
 
 class Room extends EventEmitter {
   constructor({ net, player, sync }) {
@@ -19,10 +21,16 @@ class Room extends EventEmitter {
     this.members = new Map();
     this.sync = sync || new Sync({ player, selfId: net.id, hostNow: () => this.hostNow(), lead: () => this._lead() });
     this.sync.on('intent', (i) => (this.role === 'host' ? this._decide(i, net.id) : this._sendIntent(i)));
-    this.sync.on('enqueue', (uris) => (this.role === 'host' ? this._enqueue(uris) : this.net.send(this.host, { t: 'enqueue', uris })));
+    this.sync.on('enqueue', (uris) => this._add(uris, net.id));
+    this.sync.on('added', (uris) => { const now = Date.now(); for (const u of uris) if (!(now - this.adds.get(u)?.at < SAME_ADD)) this.adds.set(u, { by: net.id, at: now }); });
+    this.sync.on('closed', () => this._readiness());
     this.sync.on('ad', (ad) => (this.role === 'host' ? this._waiting(net.id, ad) : this.net.send(this.host, { t: 'ad', ad })));
     this.sync.on('problem', (p) => { this.problem = p; this.emit('change'); });
     this.sync.on('drift', () => this._report());
+    this.adds = new Map(); // song -> who queued it last, and when
+    this.isReady = this._playerReady();
+    this._onStatus = () => this._readiness();
+    player.on?.('status', this._onStatus);
     net.on('message', (id, m) => this._message(id, m));
     net.on('online', (id) => this._online(id));
     net.on('offline', (id) => this._offline(id));
@@ -30,11 +38,18 @@ class Room extends EventEmitter {
   }
 
   // Until the host has seen our latest change, its timelines describe the past.
-  _sendIntent(i) { this.seq++; this.seqAt = Date.now(); this.net.send(this.host, { t: 'intent', ...i, seq: this.seq }); }
+  _sendIntent(i) {
+    this.seq++;
+    this.seqAt = Date.now();
+    if (['pause', 'resume', 'seek'].includes(i.kind)) this.unheard = { ...i, seq: this.seq }; // until the host confirms it
+    else if (i.kind !== 'queue') this.unheard = null;
+    this.net.send(this.host, { t: 'intent', ...i, seq: this.seq });
+  }
   _sendTimeline(id) { this.net.send(id, { t: 'timeline', ...this.tl, ack: this.members.get(id)?.ack }); }
 
   _follow(tl) {
     clearTimeout(this.heldTimer);
+    if (tl.ack >= this.unheard?.seq) this.unheard = null;
     const left = 2500 - (Date.now() - this.seqAt);
     if (tl.ack !== undefined && tl.ack < this.seq && left > 0) { this.heldTimer = setTimeout(() => this.role === 'guest' && this.tl && this.sync.setTimeline(this.tl), left); return; }
     this.sync.setTimeline(tl);
@@ -65,15 +80,19 @@ class Room extends EventEmitter {
     if (!room) return;
     this.leave();
     this.invites.delete(id);
-    Object.assign(this, { role: 'guest', host: id, id: room, problem: null, started: false, seq: 0, seqAt: 0 });
+    Object.assign(this, { role: 'guest', host: id, id: room, problem: null, started: false, seq: 0, seqAt: 0, unheard: null });
     this._burst(id);
-    this.net.send(id, { t: 'join', room });
+    this._sendJoin();
     this.emit('change');
+  }
+  _sendJoin() {
+    this.net.send(this.host, { t: 'join', room: this.id });
+    if (!this._playerReady()) this._sendStatus();
   }
 
   leave() {
     if (!this.role) return;
-    if (this.role === 'host') this._broadcast({ t: 'ended', room: this.id });
+    if (this.role === 'host') for (const id of new Set([...this.members.keys(), ...this.invited])) this.net.send(id, { t: 'ended', room: this.id });
     else this.net.send(this.host, { t: 'leave', room: this.id });
     this._end();
   }
@@ -82,6 +101,9 @@ class Room extends EventEmitter {
     this.role = null; this.host = null; this.id = null; this.invited = null; this.tl = null; this.lost = false;
     clearTimeout(this.lostTimer);
     clearTimeout(this.heldTimer);
+    clearTimeout(this.membersTimer);
+    this.membersTimer = null;
+    this.adds.clear();
     this.members.clear();
     this.sync.stop();
     this.problem = note;
@@ -95,7 +117,7 @@ class Room extends EventEmitter {
   _decide(intent, from) {
     const now = Date.now();
     const at = Math.min(now + 500, Math.max(now - 5000, intent.at));
-    const next = applyIntent(this.tl, { ...intent, at }, from);
+    const next = applyIntent(this.tl, { ...intent, at, turn: intent.turn || `h${(this.rev || 0) + 1}` }, from);
     if (!next) { if (from !== this.net.id && this.tl) this._sendTimeline(from); return; }
     this._publish(next);
   }
@@ -118,10 +140,62 @@ class Room extends EventEmitter {
     this._publish({ ...this.tl, kind: 'waiting', position, at: waiting.length ? now : now + this._lead(), waiting });
   }
 
-  _enqueue(uris) {
-    if (!this.tl) return;
-    if (this.tl.dj === this.net.id) this.player.addToQueue(uris).catch(() => {});
-    else this.net.send(this.tl.dj, { t: 'enqueue', uris });
+  // ---- queue: the DJ's Spotify owns it, so every change ends up there ----
+
+  // Songs somebody queued. Sent as 0.2.0 sends them, so that it can still take part. With
+  // again, they saw that the song is in there already and want it once more.
+  _add(uris, by, again = false) {
+    if (this.role === 'guest' && !this.sync.isDj) return this.net.send(this.host, { t: 'enqueue', uris, again });
+    if (!this.tl) return false;
+    const now = Date.now();
+    for (const [u, a] of this.adds) if (now - a.at > SAME_ADD) this.adds.delete(u);
+    const wanted = uris.filter((u) => { const a = this.adds.get(u); return again || !a || a.by === by; });
+    for (const u of wanted) this.adds.set(u, { by, at: now });
+    if (!wanted.length) return true;
+    if (this.sync.isDj) { this.sync.edit({ op: 'add', uris: wanted }); return true; }
+    return this.net.send(this.tl.dj, { t: 'enqueue', uris: wanted, again });
+  }
+
+  // { op: 'remove', uri, uid } | { op: 'move', uri, uid, before } | { op: 'add', uris }.
+  // Returns false when it could not be sent.
+  editQueue(edit) {
+    if (!this.role || !this.sync.tl) return false;
+    if (edit.op === 'add') return this._add(edit.uris, this.net.id, this.sync.tl.upcoming.some((t) => edit.uris.includes(t.uri)));
+    if (this.sync.isDj) { this.sync.edit(edit); return true; }
+    return this.net.send(this.role === 'host' ? this.tl.dj : this.host, { t: 'queue-edit', ...edit });
+  }
+
+  // Before 0.3.0 the DJ's app did not say which entry is which. An entry that was only just
+  // added has an empty uid for a moment, which is something else.
+  queueEditable() {
+    const list = this.sync.isDj ? [] : (this.sync.tl || this.tl)?.upcoming || [];
+    return !list.length || list.some((t) => typeof t.uid === 'string') ? { ok: true } : { ok: false, reason: 'Your friend needs SpotifyJammer 0.3.0 to change the queue.' };
+  }
+
+  // ---- whose Spotify is open ----
+
+  _playerReady() { return !this.player.status || this.player.status === 'ready'; }
+  _canPlay(id) { return id === this.net.id ? this._playerReady() : this.members.get(id)?.ready !== false; }
+  _sendStatus() { this.net.send(this.host, { t: 'status', drift: this.sync.drift ?? null, ready: this._playerReady() }); }
+  _readiness() {
+    const was = this.isReady;
+    this.isReady = this._playerReady();
+    if (this.role === 'host' && !this.isReady) this._handOver(this.net.id);
+    if (!this.role || was === this.isReady) return;
+    if (this.role === 'guest') this._sendStatus(); else this._members();
+    this.emit('change');
+  }
+
+  // The one who leads can no longer play. The song carries on, led by someone who can.
+  _handOver(id) {
+    if (this.tl?.dj !== id) return;
+    const next = [this.net.id, ...this.members.keys()].find((x) => x !== id && this._canPlay(x));
+    if (next) { this._publish({ ...this.tl, dj: next, kind: 'seek' }); return; }
+    const now = Date.now();
+    const dj = this.members.has(id) ? id : this.net.id;
+    // Nobody is listening: hold the song here until someone is back.
+    if (!this.tl.paused && !this.player.state) this._publish({ ...this.tl, dj, kind: 'pause', paused: true, position: positionAt(this.tl, now), at: now });
+    else if (dj !== id) this._publish({ ...this.tl, dj, kind: 'seek' });
   }
 
   // ---- messages ----
@@ -131,13 +205,22 @@ class Room extends EventEmitter {
       case 'ping': this.net.send(id, { t: 'pong', a: m.a, b: Date.now() }); return;
       case 'pong': this._clock(id).add(num(m.a, 0, 1e15), num(m.b, 0, 1e15), Date.now()); this._maybeStart(id); return;
       case 'invite':
+        if (this.role === 'guest' && id === this.host && m.room === this.id) return; // we are in it; the link only blinked
         this.invites.set(id, str(m.room, 32));
+        // We invited each other. Somebody has to be the guest, and both apps pick the same one.
+        if (this.role === 'host' && this.invited.has(id) && !this.members.size && this.net.id > id) { this.join(id); return; }
         this.emit('invite', id);
         this.emit('change');
         return;
       case 'join':
         if (this.role !== 'host' || m.room !== this.id || !this.invited?.has(id)) { this.net.send(id, { t: 'ended', room: str(m.room, 32) }); return; }
-        this.members.set(id, { drift: null, ack: 0 });
+        if (this.members.has(id)) { // their link blinked and ours did not: only they need to hear from us
+          this.members.get(id).ack = 0;
+          this.net.send(id, { t: 'welcome', room: this.id });
+          if (this.tl) this._sendTimeline(id);
+          return;
+        }
+        this.members.set(id, { drift: null, ack: 0, ready: true });
         this._burst(id);
         this.net.send(id, { t: 'welcome', room: this.id });
         if (this.tl) this._sendTimeline(id);
@@ -155,29 +238,46 @@ class Room extends EventEmitter {
       if (m.t === 'intent') {
         const i = cleanIntent(m);
         if (Number.isFinite(m.seq)) this.members.get(id).ack = m.seq;
-        if (i) this._decide(i, id);
+        if (i) this._decide(i, id); else if (this.tl) this._sendTimeline(id); // we will not follow, so they have to come back
       }
       if (m.t === 'ad') this._waiting(id, !!m.ad);
-      if (m.t === 'enqueue') { const u = uriList(m.uris); if (u.length) this._enqueue(u); }
-      if (m.t === 'status') { this.members.get(id).drift = Number.isFinite(m.drift) ? m.drift : null; this._members(); }
-      if (m.t === 'leave') this._drop(id);
+      if (m.t === 'enqueue') { const u = cleanUris(m.uris); if (u.length) this._add(u, id, m.again === true); }
+      if (m.t === 'queue-edit') this._relayEdit(cleanQueueEdit(m), id);
+      if (m.t === 'status') {
+        const x = this.members.get(id);
+        x.drift = Number.isFinite(m.drift) ? m.drift : null;
+        if (typeof m.ready === 'boolean') x.ready = m.ready;
+        if (!x.ready) this._handOver(id);
+        this._members();
+      }
+      if (m.t === 'leave') { this.invited.delete(id); this._drop(id); }
     } else if (this.role === 'guest' && id === this.host) {
       if (m.t === 'timeline') {
         const tl = cleanTimeline({ ...m, kind: m.kind === 'waiting' ? 'seek' : m.kind });
         if (tl && (!this.tl || tl.rev >= this.tl.rev)) { this.tl = tl; if (this.started) this._follow(tl); else this._maybeStart(id); this.emit('change'); }
       }
       if (m.t === 'members' && Array.isArray(m.list)) {
-        this.members = new Map(m.list.slice(0, 16).map((x) => [str(x.id, 64), { name: str(x.name, 40), drift: Number.isFinite(x.drift) ? x.drift : null }]));
+        this.members = new Map(m.list.slice(0, 16).filter(Boolean).map((x) => [str(x.id, 64), { name: str(x.name, 40), drift: Number.isFinite(x.drift) ? x.drift : null, ready: x.ready !== false }]));
         this.emit('change');
       }
-      if (m.t === 'enqueue') { const u = uriList(m.uris); if (u.length) this.player.addToQueue(u).catch(() => {}); }
+      if (m.t === 'enqueue') { const u = cleanUris(m.uris); if (u.length && this.sync.isDj) this._add(u, id, m.again === true); }
+      if (m.t === 'queue-edit') { const e = cleanQueueEdit(m); if (e && this.sync.isDj) this.editQueue(e); }
     }
+  }
+
+  _relayEdit(e, by) {
+    if (!e || !this.tl) return;
+    if (e.op === 'add') this._add(e.uris, by); else if (this.tl.dj !== by) this.editQueue(e);
   }
 
   _maybeStart(id) {
     if (this.role !== 'guest' || id !== this.host || this.started || !this.tl || !this._clock(id).ready) return;
     this.started = true;
     this.sync.start(this.tl);
+    // Something pressed while the link was down still counts, if the song is still on.
+    const late = this.unheard;
+    this.unheard = null;
+    if (late?.base === this.tl.track.uri) this.sync.redo(late);
     this.emit('change');
   }
 
@@ -185,24 +285,30 @@ class Room extends EventEmitter {
     if (!this.members.delete(id)) return;
     if (this.tl) {
       this._waiting(id, false);
-      if (this.tl.dj === id) { // their song carries on, now led by the host
-        this._publish({ ...this.tl, dj: this.net.id, kind: 'seek' });
-      }
+      this._handOver(id);
     }
     this._members();
   }
 
+  // At most once a second: anyone in the session can set this off.
   _members() {
-    const list = [{ id: this.net.id, name: this.net.name, drift: this.sync.drift }, ...[...this.members].map(([id, x]) => ({ id, name: this.net.friends[id]?.name, drift: x.drift }))];
-    this._broadcast({ t: 'members', list });
     this.emit('change');
+    if (this.membersTimer) return;
+    const wait = (this.membersAt || 0) + 1000 - Date.now();
+    if (wait > 0) this.membersTimer = setTimeout(() => { this.membersTimer = null; if (this.role === 'host') this._sendMembers(); }, wait);
+    else this._sendMembers();
+  }
+  _sendMembers() {
+    this.membersAt = Date.now();
+    const list = [{ id: this.net.id, name: this.net.name, drift: this.sync.drift, ready: this._playerReady() }, ...[...this.members].map(([id, x]) => ({ id, name: this.net.friends[id]?.name, drift: x.drift, ready: x.ready }))];
+    this._broadcast({ t: 'members', list });
   }
 
   _report() {
     const now = Date.now();
     if (now - (this.reported || 0) < 900) return;
     this.reported = now;
-    if (this.role === 'guest') this.net.send(this.host, { t: 'status', drift: this.sync.drift });
+    if (this.role === 'guest') this._sendStatus();
     else if (this.role === 'host') this._members();
     this.emit('change');
   }
@@ -217,8 +323,8 @@ class Room extends EventEmitter {
       clearTimeout(this.lostTimer);
       this.tl = null; this.started = false; this.seq = 0; this.seqAt = 0;
       clearTimeout(this.heldTimer);
-      this.sync.stop();
-      this.net.send(id, { t: 'join', room: this.id });
+      this.sync.stop({ keep: true });
+      this._sendJoin();
     } else if (this.role === 'host' && this.invited?.has(id)) this.net.send(id, { t: 'invite', room: this.id });
     this.emit('change');
   }
@@ -237,9 +343,7 @@ class Room extends EventEmitter {
   _pingOne(id) { this.net.send(id, { t: 'ping', a: Date.now() }); }
   _ping() { for (const id of Object.keys(this.net.friends)) if (this.net.online(id)) this._pingOne(id); }
 
-  close() { clearInterval(this.pinger); this.leave(); }
+  close() { clearInterval(this.pinger); this.player.off?.('status', this._onStatus); this.leave(); }
 }
-
-const uriList = (l) => (Array.isArray(l) ? l.slice(0, 50).filter((u) => TRACK.test(u)) : []);
 
 module.exports = { Room };

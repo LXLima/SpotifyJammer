@@ -32,13 +32,14 @@ class Bridge extends EventEmitter {
   }
 
   async _watch() {
-    if (this.closed || this.ws || this.busy) return;
+    if (this.closed || this.ws || this.busy || this.launching) return;
     this.busy = true;
     try {
       const target = this.port && await this._target();
-      if (target) await this._attach(target);
-      else if (!Bridge.find()) this._setStatus('missing');
-      else this._setStatus(await Bridge.running() ? 'needs-restart' : 'closed');
+      if (this.launching) return;
+      if (target) { await this._attach(target); return; }
+      const status = !Bridge.find() ? 'missing' : await Bridge.running() ? 'needs-restart' : 'closed';
+      if (!this.launching) this._setStatus(status); // a launch may have begun meanwhile
     } catch (e) { this.lastError = e.message; } finally { this.busy = false; }
   }
 
@@ -53,7 +54,8 @@ class Bridge extends EventEmitter {
   async launch() {
     const exe = Bridge.find();
     if (!exe) throw new Error('Spotify for desktop is not installed on this PC.');
-    this.busy = true;
+    if (this.launching) return; // pressing twice must not close the Spotify that is starting
+    this.launching = true;
     try {
       this._setStatus('starting');
       if (await Bridge.running()) {
@@ -64,7 +66,9 @@ class Bridge extends EventEmitter {
       }
       this.port = await freePort();
       this.savePort(this.port);
-      spawn(exe, [`--remote-debugging-port=${this.port}`], { detached: true, stdio: 'ignore' }).unref();
+      const child = spawn(exe, [`--remote-debugging-port=${this.port}`], { detached: true, stdio: 'ignore' });
+      child.on('error', (e) => { this.lastError = e.message; });
+      child.unref();
       for (let i = 0; i < 80; i++) {
         await wait(250);
         const target = await this._target();
@@ -72,7 +76,7 @@ class Bridge extends EventEmitter {
       }
       this._setStatus('failed');
       throw new Error('Spotify opened, but SpotifyJammer could not connect to it.');
-    } finally { this.busy = false; }
+    } finally { this.launching = false; }
   }
 
   async _attach(target) {
@@ -87,23 +91,28 @@ class Bridge extends EventEmitter {
       this.state = null;
       for (const p of this.waiting.values()) p.no(new Error('Spotify closed'));
       this.waiting.clear();
-      if (!this.closed) { this._setStatus('closed'); this.emit('state', EMPTY()); }
+      if (this.closed) return;
+      if (!this.launching) this._setStatus('closed');
+      this.emit('state', { ...EMPTY(), closed: true });
     };
     await this._send('Runtime.enable');
     await this._send('Page.enable');
     await this._send('Runtime.addBinding', { name: '__jamEmit' });
-    await this._inject();
+    // Not awaited: with a sign-in page open this can take minutes.
+    this._inject().catch((e) => { this.lastError = e.message; });
   }
 
   async _inject() {
+    // Runs until Spotify is usable: it may be loading, updating or waiting for a sign-in.
+    const turn = this.injecting = {};
     this._setStatus('starting');
-    for (let i = 0; i < 120 && this.ws; i++) {
+    for (let i = 0; this.ws && this.injecting === turn; i++) {
+      if (i === 60) this._setStatus('failed');
       const r = await this._send('Runtime.evaluate', { expression: `(${inject})()`, returnByValue: true });
       if (r.result?.value === 'ready') { this._setStatus('ready'); return; }
       if (r.exceptionDetails) this.lastError = r.exceptionDetails.exception?.description;
-      await wait(500);
+      await wait(i < 60 ? 500 : 2000);
     }
-    this._setStatus('failed');
   }
 
   _receive(m) {
@@ -137,17 +146,24 @@ class Bridge extends EventEmitter {
   async sample() { const s = await this.call('snap'); this.state = s; return s; }
   play(tracks, position, paused) { return this.call('play', { uris: tracks.map((t) => t.uri), position, paused }); }
   playList(tracks, index) { return this.call('play', { uris: tracks.map((t) => t.uri), index }); }
-  playContext(uri, trackUri) { return this.call('playContext', { uri, trackUri }); }
+  playContext(uri, trackUri, uid) { return this.call('playContext', { uri, trackUri, uid }); }
   pause() { return this.call('pause'); }
   resume() { return this.call('resume'); }
   seek(ms) { return this.call('seek', { ms }); }
-  next(uri) { return this.call('next', { uri }); } // with a uri: straight to that song in the queue
+  // With a uri: straight to that song in the queue. With a uid too: to exactly that copy.
+  next(uri, uid) { return this.call('next', { uri, uid }); }
   previous() { return this.call('previous'); }
+  setSpeed(speed) { return this.call('setSpeed', { speed }); }
   addToQueue(uris) { return this.call('addToQueue', { uris }); }
-  setQueue(uris) { return this.call('setQueue', { uris }); }
+  // replaceAll also drops what was left to play from the current playlist.
+  setQueue(uris, replaceAll = false) { return this.call('setQueue', { uris, replaceAll }); }
+  // Entries are { uri, uid }. Both resolve to false when nothing had to change.
+  removeFromQueue(items) { return this.call('removeFromQueue', { items }); }
+  moveInQueue(item, before = null) { return this.call('moveInQueue', { item, before }); } // null: after the last hand-queued song
+  lyrics(uri) { return this.call('lyrics', { uri }); }
 }
 
-const EMPTY = () => ({ track: null, paused: true, position: 0, ts: Date.now(), upcoming: [], queued: [], ad: false, buffering: false });
+const EMPTY = () => ({ track: null, paused: true, position: 0, ts: Date.now(), upcoming: [], queued: [], ad: false, buffering: false, speed: 1 });
 
 function freePort() {
   return new Promise((ok, no) => {

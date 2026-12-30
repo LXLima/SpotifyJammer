@@ -2,6 +2,7 @@
 const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const { Room } = require('../src/main/room');
+const { Decoder, encode } = require('../src/main/wire');
 const { FakePlayer, link, track, uri, wait } = require('./fake');
 
 async function jam(t, { delay = 30, jitter = 10, durations = 60000 } = {}) {
@@ -176,4 +177,122 @@ test('stays in step on a slow, jittery link', async (t) => {
   assert.equal(j.pb.paused, true);
   close(j, 30, 'paused on slow link');
 });
+});
+
+// ---- getting together, and what others can do to us ----
+
+function pair(t, { start = true } = {}) {
+  const net = link(30, 5);
+  const [pa, pb] = [new FakePlayer(), new FakePlayer()];
+  if (start) for (const [p, n] of [[pa, 'x'], [pb, 'y']]) { p.list = [track(n), track('z')]; p._set({ playing: p.list[0], paused: false, position: 5000 }); }
+  const A = new Room({ net: net.a, player: pa });
+  const B = new Room({ net: net.b, player: pb });
+  const heard = { a: [], b: [] };
+  net.a.on('message', (id, m) => heard.a.push(m)); net.b.on('message', (id, m) => heard.b.push(m));
+  t.after(() => { A.close(); B.close(); pa.stop(); pb.stop(); });
+  return { net, pa, pb, A, B, heard, a: net.a.id, b: net.b.id };
+}
+const together = async (j) => { j.A.invite(j.b); await wait(80); j.B.join(j.a); await wait(900); };
+
+describe('getting together', { concurrency: true }, () => {
+  test('inviting each other at the same time connects', async (t) => {
+    const j = pair(t);
+    j.A.invite(j.b); j.B.invite(j.a);
+    await wait(1500);
+    assert.deepEqual([j.A.role, j.B.role], ['host', 'guest'], 'the higher id joins');
+    assert.equal(j.A.members.size, 1);
+    assert.equal(j.pb.playing.uri, j.pa.playing.uri);
+    assert.equal(j.A.invites.size, 0, 'no invite is left over');
+  });
+
+  test('who left is not pulled back in by a blink of the link', async (t) => {
+    const j = pair(t);
+    await together(j);
+    const invited = [];
+    j.B.on('invite', () => invited.push(1));
+    j.net.cut(); await wait(50); j.net.restore(); await wait(600);
+    assert.equal(j.B.role, 'guest');
+    assert.deepEqual([invited.length, j.B.invites.size], [0, 0], 'no invite to the session they are in');
+    j.B.leave();
+    await wait(80);
+    j.net.cut(); await wait(50); j.net.restore(); await wait(200);
+    assert.deepEqual([invited.length, j.B.invites.size, j.A.invited.has(j.b)], [0, 0, false]);
+  });
+
+  test('ending a session withdraws the open invites', async (t) => {
+    const j = pair(t);
+    j.A.invite(j.b);
+    await wait(80);
+    assert.equal(j.B.invites.size, 1);
+    j.A.leave();
+    await wait(80);
+    assert.equal(j.B.invites.size, 0);
+  });
+
+  test('a pause made while the link is down counts once it is back', async (t) => {
+    const j = pair(t);
+    await together(j);
+    await wait(1500);
+    j.net.cut();
+    await wait(100);
+    await j.pb.pause();
+    await wait(400);
+    j.net.restore();
+    await wait(1500);
+    assert.deepEqual([j.pa.paused, j.pb.paused], [true, true]);
+    j.net.cut();
+    await wait(100);
+    j.pb.resume();
+    await wait(200);
+    j.pa.next(); // the song it was meant for is over
+    await wait(200);
+    j.A.sync.pause();
+    j.net.restore();
+    await wait(1500);
+    assert.deepEqual([j.pa.paused, j.pb.paused], [true, true], 'but only for the same song');
+  });
+
+  test('asking to join again and again does not make us shout', async (t) => {
+    const j = pair(t);
+    await together(j);
+    await wait(1100);
+    j.heard.b.length = 0;
+    for (let i = 0; i < 30; i++) j.net.b.send(j.a, { t: 'join', room: j.A.id });
+    for (let i = 0; i < 30; i++) j.net.b.send(j.a, { t: 'status', drift: i });
+    await wait(900);
+    const count = (k) => j.heard.b.filter((m) => m.t === k).length;
+    assert.ok(count('members') <= 2, `${count('members')} member lists`);
+    assert.equal(count('ping') <= 2, true, 'no new burst of pings');
+    assert.equal(count('timeline'), 30, 'the one who asks still gets an answer');
+    await wait(500);
+    assert.equal(j.B.members.get(j.b).drift === null, false);
+  });
+
+  test('members say whether their Spotify is open, and older apps count as open', async (t) => {
+    const j = pair(t);
+    await together(j);
+    j.net.b.send(j.a, { t: 'status', drift: 3 });
+    await wait(80);
+    assert.equal(j.A.members.get(j.b).ready, true);
+    j.net.a.send(j.b, { t: 'members', list: [{ id: j.a, name: 'Ana' }, null] });
+    await wait(80);
+    assert.equal(j.B.members.get(j.a).ready, true);
+  });
+});
+
+test('messages in pieces are cheap to put together, and have a limit', () => {
+  const got = [];
+  let limit = 1000;
+  const d = new Decoder((m) => got.push(m), () => limit);
+  assert.throws(() => d.push(encode({ t: 'a', s: 'x'.repeat(2000) })), /too large/);
+  const e = new Decoder((m) => got.push(m), () => limit);
+  limit = 4e6;
+  const big = encode({ t: 'big', s: 'y'.repeat(3e6) });
+  const from = performance.now();
+  for (let i = 0; i < big.length; i += 100) e.push(big.subarray(i, i + 100));
+  assert.ok(performance.now() - from < 1500, `took ${Math.round(performance.now() - from)} ms`);
+  assert.equal(got.at(-1).s.length, 3e6);
+  e.push(Buffer.concat([encode({ t: 'p' }), encode({ t: 'q' }), encode({ t: 'r' }).subarray(0, 3)]));
+  e.push(encode({ t: 'r' }).subarray(3));
+  assert.deepEqual(got.slice(-3).map((m) => m.t), ['p', 'q', 'r']);
 });

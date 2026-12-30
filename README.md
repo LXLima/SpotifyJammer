@@ -21,17 +21,20 @@ If your headphones are Bluetooth, use **Settings > Headphone delay**.
 
 ## Good to know
 
-- Start Spotify through SpotifyJammer when you want to use it. Opened the normal way, it has to be reopened once.
-- While Spotify runs with its control port on, other programs on your PC could control Spotify too. The port is not reachable from the network.
+- If Spotify is closed, SpotifyJammer opens it for you. Opened the normal way first, it has to be reopened from the app.
+- While Spotify runs with its control port on, other programs on your PC could control Spotify and read what its window can, too. The port is not reachable from the network.
 - Joining replaces your own Spotify queue. It is put back when you leave.
-- Accepted friends can browse and copy your playlists, private ones included. Turn this off in Settings.
+- Accepted friends can browse and copy your playlists, private ones and Liked songs included. Turn this off in Settings.
+- The connection is direct, so friends, and anyone who connects with your friend code, can see your IP address. Only share the code with people you trust.
+- Lyrics come from your own Spotify, for songs that have them there. They are not saved or sent to your friend.
 - Finding each other uses the public HyperDHT network (the same idea as BitTorrent's). No music or playlist passes through it. On a few strict networks a direct connection is impossible.
 - This drives the Spotify app in a way Spotify does not officially support. A Spotify update can break it, and it may be against their terms.
 
 ## Updates
 
-Each time the app opens it looks for a newer release on GitHub, downloads it, installs it and
-reopens. It never does this in the middle of a session: it waits until you stop listening together.
+The app looks for a newer release on GitHub when it opens, every 30 minutes while it is open, and
+when a friend turns out to have a newer version. It downloads it, installs it and reopens, after a
+short countdown you can put off. It never does this in the middle of a session.
 The version and update status are at the bottom left.
 
 ## For development

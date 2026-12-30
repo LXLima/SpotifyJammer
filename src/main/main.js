@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, safeStorage, clipboard } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, safeStorage, clipboard } = require('electron');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -10,6 +10,7 @@ const { Room } = require('./room');
 const { Library } = require('./library');
 const { Bridge } = require('./spotify/bridge');
 const { Updater } = require('./updater');
+const { Lyrics } = require('./lyrics');
 const { cleanTracks, PLAYLIST, TRACK, num, str } = require('./wire');
 
 // A second copy with its own identity, for trying both sides on one PC during development.
@@ -17,13 +18,18 @@ const dev = !app.isPackaged;
 if (dev && process.env.JAMMER_PROFILE) app.setPath('userData', path.resolve(process.env.JAMMER_PROFILE));
 else if (!app.requestSingleInstanceLock()) app.exit(0);
 
-let win, store, net, room, bridge, library, updater, note = null;
+let win, store, net, room, bridge, library, updater, lyrics, note = null;
 
 function identity() {
   const sealed = store.get('seed');
   if (sealed) {
     const raw = Buffer.from(sealed.data, 'base64');
-    return sealed.encrypted ? Buffer.from(safeStorage.decryptString(raw), 'hex') : raw;
+    try {
+      const seed = sealed.encrypted ? Buffer.from(safeStorage.decryptString(raw), 'hex') : raw;
+      if (seed.length === 32) return seed;
+    } catch { /* made on another PC or Windows account */ }
+    store.set('oldSeed', sealed);
+    note = 'Your saved identity could not be read, so you have a new friend code. Send it to your friend.';
   }
   const seed = crypto.randomBytes(32);
   const encrypted = safeStorage.isEncryptionAvailable();
@@ -48,19 +54,35 @@ function view() {
     room: room.role && {
       role: room.role, host: room.host, lost: !!room.lost, dj: tl?.dj || null, waiting: tl?.waiting || [], drift: room.sync.drift,
       invited: [...(room.invited || [])].filter((id) => !room.members.has(id)),
-      members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift })),
+      members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift, ready: m.ready !== false })),
     },
     problem: room.problem || note,
-    settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin') },
+    settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin'), lyrics: store.get('lyrics') },
+    queue: queueState(),
     copies: Object.keys(store.get('copies')),
-    app: { version: app.getVersion(), update: updater && { state: updater.state, version: updater.version, percent: updater.percent } },
+    app: { version: app.getVersion(), update: updater && { state: updater.state, version: updater.version, percent: updater.percent, seconds: updater.seconds } },
   };
 }
+let saving = null;
+function saveFriends() { clearTimeout(saving); saving = null; store.set('friends', net.friends); }
 let queued = false;
 function push() {
   if (queued) return;
   queued = true;
   setTimeout(() => { queued = false; if (win && !win.isDestroyed()) win.webContents.send('view', view()); }, 40);
+}
+
+// An entry is a song plus its place in the queue: the same song can be in there twice.
+const entry = (x) => (x && TRACK.test(x.uri) ? { uri: x.uri, uid: str(x.uid, 64) } : null);
+function queueState() {
+  if (bridge.status !== 'ready') return { editable: false, reason: 'Connect Spotify first.' };
+  const r = active() ? room.queueEditable() : { ok: true };
+  return { editable: r.ok, reason: r.reason || null };
+}
+function edit(op) {
+  if (!active()) return op.op === 'remove' ? bridge.removeFromQueue([entry(op)]) : op.op === 'move' ? bridge.moveInQueue(entry(op), op.before) : bridge.addToQueue(op.uris);
+  if (op.op !== 'add') { const r = room.queueEditable(); if (!r.ok) throw new Error(r.reason); }
+  if (room.editQueue(op) === false) throw new Error('Could not reach your friend. Try again in a moment.');
 }
 
 const active = () => room.role && room.sync.active && room.sync.tl;
@@ -89,35 +111,52 @@ const actions = {
     const list = cleanTracks(tracks, 10000);
     const i = Math.floor(num(index, 0, list.length - 1));
     if (!list[i]) throw new Error('Nothing to play');
-    if (owner === 'me' && PLAYLIST.test(uri) && !uri.includes('collection')) return bridge.playContext(uri, list[i].uri);
+    if (owner === 'me' && PLAYLIST.test(uri) && !uri.includes('collection')) return bridge.playContext(uri, list[i].uri, list[i].uid);
     const from = Math.max(0, i - 50);
     return bridge.playList(list.slice(from, from + 500), i - from);
   },
-  queue: ({ uri }) => { if (TRACK.test(uri)) return bridge.addToQueue([uri]); },
+  queue: async ({ uri, force }) => {
+    if (!TRACK.test(uri)) throw new Error('That cannot be queued');
+    const tl = active();
+    const now = tl ? [tl.track, ...tl.upcoming] : [bridge.state?.track, ...(bridge.state?.upcoming || [])];
+    if (!force && now.some((t) => t?.uri === uri)) return { duplicate: true };
+    await edit({ op: 'add', uris: [uri] });
+    return { added: true };
+  },
+  queueRemove: (x) => { const e = entry(x); if (e) return edit({ op: 'remove', ...e }); },
+  queueMove: (x) => { const e = entry(x); if (e) return edit({ op: 'move', ...e, before: entry(x.before) }); },
+  lyrics: ({ uri }) => lyrics.get(uri),
+  dismissProblem: () => { room.problem = null; note = null; },
+  postponeUpdate: () => updater?.postpone(),
   import: ({ owner, uri, name }) => library.import(owner, uri, name),
   settings: (s) => {
     if (typeof s.name === 'string' && s.name.trim()) { store.set('name', str(s.name.trim(), 40)); net.rename(store.get('name')); }
     if (Number.isFinite(s.trim)) { store.set('trim', num(s.trim, -500, 500)); room.sync.trim = store.get('trim'); }
-    for (const k of ['shareLibrary', 'autoJoin']) if (typeof s[k] === 'boolean') store.set(k, s[k]);
+    for (const k of ['shareLibrary', 'autoJoin', 'lyrics']) if (typeof s[k] === 'boolean') store.set(k, s[k]);
   },
 };
 
 async function start() {
   store = new Store(path.join(app.getPath('userData'), 'jammer.json'), {
-    name: '', token: crypto.randomBytes(8).toString('hex'), friends: {}, port: 0, trim: 0, shareLibrary: true, autoJoin: false, copies: {} });
+    name: '', token: crypto.randomBytes(8).toString('hex'), friends: {}, port: 0, trim: 0, shareLibrary: true, autoJoin: false, lyrics: true, triedUpdate: null, copies: {} });
+  if (store.damaged) note = 'Your settings could not be read, so you have a new friend code. Send it to your friend.';
   store.set('token', store.get('token'));
   const Player = dev && process.env.JAMMER_PLAYER ? require(path.resolve(process.env.JAMMER_PLAYER)) : Bridge;
   bridge = new Player({ port: store.get('port'), savePort: (p) => store.set('port', p) });
-  net = new Network({ seed: identity(), token: store.get('token'), name: store.get('name') || os.userInfo().username, friends: store.get('friends'),
+  net = new Network({ seed: identity(), token: store.get('token'), version: app.getVersion(), name: store.get('name') || os.userInfo().username, friends: store.get('friends'),
     dht: dev && process.env.JAMMER_BOOTSTRAP ? { bootstrap: JSON.parse(process.env.JAMMER_BOOTSTRAP) } : {} });
   room = new Room({ net, player: bridge });
   room.sync.trim = store.get('trim');
   library = new Library({ net, room, bridge, store });
+  lyrics = new Lyrics({ bridge, enabled: () => store.get('lyrics') });
 
-  net.on('change', () => { store.set('friends', net.friends); push(); });
+  // Peers can cause changes, so writing to disk is batched.
+  net.on('change', () => { clearTimeout(saving); saving = setTimeout(saveFriends, 1000); push(); });
   net.on('dial-failed', push);
   room.on('change', () => { updater?.installIfFree(); push(); });
   room.on('invite', (id) => { if (store.get('autoJoin') && !room.role) room.join(id); else win?.flashFrame(true); });
+  let asking = 0;
+  net.on('change', () => { if (net.requests.size > asking) win?.flashFrame(true); asking = net.requests.size; });
   bridge.on('state', push);
   bridge.on('status', async (s) => {
     push();
@@ -143,22 +182,28 @@ async function start() {
   await win.loadFile(path.join(__dirname, '../ui/index.html'));
   // The address of the releases is written into packaged builds, so only those can update.
   if (fs.existsSync(path.join(process.resourcesPath, 'app-update.yml'))) {
-    updater = new Updater({ engine: require('electron-updater').autoUpdater, busy: () => !!room.role });
+    updater = new Updater({ engine: require('electron-updater').autoUpdater, busy: () => !!room.role, current: app.getVersion(), tried: store.get('triedUpdate') });
+    updater.on('attempt', (v) => store.set('triedUpdate', v));
+    net.on('friend-version', (_id, version) => updater.nudge(version));
     updater.on('change', push);
-    updater.check();
+    updater.start();
   }
+  // Opened from here, Spotify is ready to be controlled. One that is running is left alone.
+  bridge.once('status', (s) => { if (s === 'closed') bridge.launch().catch(() => {}); });
   bridge.start();
   net.start().catch((e) => { note = `Could not reach the peer network: ${e.message}`; }).finally(push);
 }
 
 app.on('second-instance', () => { if (win) { win.restore(); win.focus(); } });
-app.whenReady().then(start);
+app.whenReady().then(start).catch((e) => { dialog.showErrorBox('SpotifyJammer could not start', e.message); app.exit(1); });
 app.on('window-all-closed', () => app.quit());
 let quitting = false;
 app.on('before-quit', (e) => {
   if (quitting || !net) return;
   quitting = true;
   e.preventDefault();
+  if (saving) saveFriends();
+  updater?.stop(); // first: leaving the room would otherwise count as a good moment to update
   room.close();
   bridge.close();
   setTimeout(() => Promise.race([net.close(), new Promise((r) => setTimeout(r, 1500))]).finally(() => app.exit(0)), 150);

@@ -16,6 +16,7 @@ module.exports = class extends FakePlayer {
     if (name === 'tracks') { const c = this.copied.find((x) => x.uri === a.uri); const t = c ? songs.filter((s) => c.uris.includes(s.uri)) : songs; return { total: t.length, count: t.length, tracks: t }; }
     if (name === 'createPlaylist') { const uri = `spotify:playlist:${'C'.repeat(22)}`; this.copied.push({ uri, name: a.name, uris: [] }); return uri; }
     if (name === 'addToPlaylist') { this.copied.find((x) => x.uri === a.uri).uris.push(...a.uris); return null; }
+    if (name === 'lyrics') return null;
     if (name === 'me') return { name: process.env.JAMMER_NAME };
     return null;
   }
