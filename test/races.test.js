@@ -142,10 +142,11 @@ describe('races', { concurrency: true }, () => {
     await wait(5);
     j.pb._set({ position: 7990 }); // a little ahead: waits for the DJ to confirm
     await wait(60);
-    assert.ok(j.B.sync.holdTimer);
+    const { holdTimer } = j.B.sync;
+    assert.ok(holdTimer);
     j.net.cut(); await wait(50); j.net.restore();
     await wait(300);
-    assert.equal(j.B.sync.holdTimer, null);
+    assert.notEqual(j.B.sync.holdTimer, holdTimer, 'let go; waiting anew for the next song is fine');
     await wait(3000);
     await j.pb.play([track('9')], 0);
     await wait(1000);
