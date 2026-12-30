@@ -148,12 +148,14 @@ function link(delay = 30, jitter = 10) {
   const b = make('b'.repeat(64), 'Ben');
   const join = (from, to) => {
     let last = 0;
+    const under = []; // first in, first out: timers due in the same millisecond can swap places
     from.friends[to.id] = { name: to.name, status: 'friend' };
     from.send = (id, m) => {
       if (!from.up || id !== to.id) return false;
       const copy = JSON.parse(JSON.stringify(m));
       last = Math.max(last, performance.now() + delay + Math.random() * jitter); // ordered, like the real stream
-      setTimeout(() => to.up && to.emit('message', from.id, copy), last - performance.now());
+      under.push(copy);
+      setTimeout(() => { const next = under.shift(); if (to.up) to.emit('message', from.id, next); }, last - performance.now());
       return true;
     };
   };
