@@ -18,6 +18,14 @@ const dev = !app.isPackaged;
 if (dev && process.env.JAMMER_PROFILE) app.setPath('userData', path.resolve(process.env.JAMMER_PROFILE));
 else if (!app.requestSingleInstanceLock()) app.exit(0);
 
+// Electron would show a box that holds up the whole app, music and connection included, until
+// someone closes it. Write the mistake down instead and carry on.
+let mistakes = 0;
+process.on('uncaughtException', (e) => {
+  console.error('uncaught', e);
+  if (++mistakes <= 20) fs.appendFile(path.join(app.getPath('userData'), 'errors.log'), `${new Date().toISOString()} ${app.getVersion()} ${e?.stack || e}\n`, () => {});
+});
+
 let win, store, net, room, bridge, library, updater, lyrics, note = null;
 
 function identity() {
@@ -41,7 +49,8 @@ function view() {
   const s = bridge.state;
   const tl = room.role ? room.sync.tl || room.tl : null;
   // In a session show the song we are heading for, not what Spotify passes on the way.
-  const moving = tl && s?.track && !s.ad && s.track.uri !== tl.track.uri;
+  // Until it has started following, right after (re)joining, there is nowhere to head for yet.
+  const moving = room.sync.tl && s?.track && !s.ad && s.track.uri !== tl.track.uri;
   return {
     me: { id: net.id, name: net.name, code: net.code, online: !!net.server?.address?.() },
     spotify: bridge.status,
@@ -52,12 +61,12 @@ function view() {
     rtts: Object.fromEntries(Object.keys(net.friends).map((id) => [id, room.rtt(id)])),
     invites: [...room.invites.keys()],
     room: room.role && {
-      role: room.role, host: room.host, lost: !!room.lost, dj: tl?.dj || null, waiting: tl?.waiting || [], drift: room.sync.drift,
+      role: room.role, host: room.host, lost: !!room.lost, away: room.lostFriends().map((id) => ({ id, name: net.friends[id]?.name || 'Friend' })), dj: tl?.dj || null, waiting: tl?.waiting || [], last: tl && { rev: tl.rev, by: tl.by, kind: tl.kind }, drift: room.sync.drift,
       invited: [...(room.invited || [])].filter((id) => !room.members.has(id)),
       members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift, ready: m.ready !== false })),
     },
     problem: room.problem || note,
-    settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin'), lyrics: store.get('lyrics') },
+    settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin'), rejoin: store.get('rejoin'), winter: store.get('winter'), lyrics: store.get('lyrics') },
     queue: queueState(),
     copies: Object.keys(store.get('copies')),
     app: { version: app.getVersion(), update: updater && { state: updater.state, version: updater.version, percent: updater.percent, seconds: updater.seconds } },
@@ -132,20 +141,20 @@ const actions = {
   settings: (s) => {
     if (typeof s.name === 'string' && s.name.trim()) { store.set('name', str(s.name.trim(), 40)); net.rename(store.get('name')); }
     if (Number.isFinite(s.trim)) { store.set('trim', num(s.trim, -500, 500)); room.sync.trim = store.get('trim'); }
-    for (const k of ['shareLibrary', 'autoJoin', 'lyrics']) if (typeof s[k] === 'boolean') store.set(k, s[k]);
+    for (const k of ['shareLibrary', 'autoJoin', 'rejoin', 'winter', 'lyrics']) if (typeof s[k] === 'boolean') store.set(k, s[k]);
   },
 };
 
 async function start() {
   store = new Store(path.join(app.getPath('userData'), 'jammer.json'), {
-    name: '', token: crypto.randomBytes(8).toString('hex'), friends: {}, port: 0, trim: 0, shareLibrary: true, autoJoin: false, lyrics: true, triedUpdate: null, copies: {} });
+    name: '', token: crypto.randomBytes(8).toString('hex'), friends: {}, port: 0, trim: 0, shareLibrary: true, autoJoin: false, rejoin: true, winter: true, lyrics: true, triedUpdate: null, copies: {} });
   if (store.damaged) note = 'Your settings could not be read, so you have a new friend code. Send it to your friend.';
   store.set('token', store.get('token'));
   const Player = dev && process.env.JAMMER_PLAYER ? require(path.resolve(process.env.JAMMER_PLAYER)) : Bridge;
   bridge = new Player({ port: store.get('port'), savePort: (p) => store.set('port', p) });
   net = new Network({ seed: identity(), token: store.get('token'), version: app.getVersion(), name: store.get('name') || os.userInfo().username, friends: store.get('friends'),
     dht: dev && process.env.JAMMER_BOOTSTRAP ? { bootstrap: JSON.parse(process.env.JAMMER_BOOTSTRAP) } : {} });
-  room = new Room({ net, player: bridge });
+  room = new Room({ net, player: bridge, patience: () => (store.get('rejoin') ? 30 * 60000 : 30000) });
   room.sync.trim = store.get('trim');
   library = new Library({ net, room, bridge, store });
   lyrics = new Lyrics({ bridge, enabled: () => store.get('lyrics') });
@@ -172,9 +181,13 @@ async function start() {
     try { return { data: await actions[name](args || {}) }; } catch (err) { return { error: err.message }; } finally { push(); }
   });
 
+  const quiet = dev && !!process.env.JAMMER_QUIET; // tests stay out of sight
   win = new BrowserWindow({
-    width: 1120, height: 760, minWidth: 720, minHeight: 540, backgroundColor: '#123c46', autoHideMenuBar: true, title: 'SpotifyJammer',
-    webPreferences: { preload: path.join(__dirname, '../preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false } });
+    ...(quiet && { show: false, focusable: false, skipTaskbar: true, x: -6000, y: 0 }),
+    width: 1180, height: 780, minWidth: 720, minHeight: 540, backgroundColor: '#17181b', autoHideMenuBar: true, title: 'SpotifyJammer',
+    titleBarStyle: 'hidden', titleBarOverlay: { color: '#00000000', symbolColor: '#d5d6da', height: 36 },
+    webPreferences: { preload: path.join(__dirname, '../preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  if (quiet) win.showInactive();
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.on('focus', () => win.flashFrame(false));

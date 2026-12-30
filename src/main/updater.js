@@ -1,11 +1,11 @@
 'use strict';
-// Looks for a newer release on launch, every half hour, and soon after a friend turns out to
+// Looks for a newer release on launch, every five minutes, and soon after a friend turns out to
 // have one. Downloads it, installs it and reopens the app, but never during a session: then
 // it waits until the session ends or the app closes.
 const { EventEmitter } = require('events');
 
 const SEC = 1000, MIN = 60 * SEC;
-const EVERY = 30 * MIN, FRESH = MIN, COUNTDOWN = 10, POSTPONE = 60 * MIN, NUDGE_GAP = 10 * MIN, NUDGE_SPREAD = MIN, STALLED = 5 * MIN;
+const EVERY = 5 * MIN, FRESH = MIN, COUNTDOWN = 10, POSTPONE = 60 * MIN, NUDGE_GAP = 10 * MIN, NUDGE_SPREAD = MIN, STALLED = 5 * MIN;
 
 const parts = (v) => /^(\d{1,4})\.(\d{1,4})\.(\d{1,4})(?!\d)/.exec(String(v))?.slice(1).map(Number);
 function newer(a, b) {
@@ -74,18 +74,18 @@ class Updater extends EventEmitter {
   async check() {
     if (this.stopped || this.checking || this.state === 'downloading' || this.state === 'installing') return;
     this.checking = true;
-    if (this.state !== 'ready') this._set('checking');
+    if (this.state === 'idle') this._set('checking'); // later checks go on quietly in the background
     let found = null;
     try { found = await this.engine.checkForUpdates(); } catch (e) {
       this.error = e.message;
-      if (this.state === 'checking') this._set('failed'); // what we already downloaded stays good
+      if (['checking', 'current'].includes(this.state)) this._set('failed'); // what we already downloaded stays good
       return;
     } finally { this.checking = false; }
     // Meanwhile the countdown may have begun. The file it will install must stay in place.
     if (this.stopped || this.state === 'installing') return;
     const version = found?.isUpdateAvailable ? found.updateInfo.version : null;
     if (version && (this.state !== 'ready' || newer(version, this.version))) return this._download(version, found.cancellationToken);
-    if (this.state === 'ready') this.installIfFree(); else this._set('current');
+    if (this.state === 'ready') this.installIfFree(); else if (this.state !== 'current') this._set('current');
   }
 
   async _download(version, token) {

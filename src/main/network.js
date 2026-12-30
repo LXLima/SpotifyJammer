@@ -39,6 +39,7 @@ class Network extends EventEmitter {
     this.requests = new Map(); // id -> { name, conn }
     this.conns = new Map(); // id -> { socket, initiator, ready, app }
     this.dialing = new Map(); // id -> { tries, timer, socket, lastError }
+    this.wanted = new Set(); // lost in the middle of a session, so look for them often
     this.declined = new Set(); // their app keeps asking, but we do not
     this.limits = { ...LIMITS, ...limits };
     this.dht = new DHT(dht);
@@ -146,7 +147,7 @@ class Network extends EventEmitter {
     const d = this._dialer(id);
     if (d.socket || (d.timer && ms === undefined)) return;
     clearTimeout(d.timer);
-    d.timer = setTimeout(() => { d.timer = null; this._dial(id); }, ms ?? Math.min(20000, 1500 * 2 ** Math.min(d.tries, 4)));
+    d.timer = setTimeout(() => { d.timer = null; this._dial(id); }, ms ?? Math.min(this.wanted.has(id) ? 3000 : 20000, 1500 * 2 ** Math.min(d.tries, 4)));
   }
 
   _attach(socket, initiator, expected) {

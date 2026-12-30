@@ -1,7 +1,7 @@
 'use strict';
 // Starts two copies of the real app with fake players, over a private DHT, and drives them
 // through their windows. Run with: npm run test:app [folder for screenshots]
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
@@ -15,8 +15,8 @@ const kids = [];
 
 async function open(name, port, bootstrap) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'jammer-test-'));
-  const kid = spawn(electron, ['.', `--remote-debugging-port=${port}`], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, JAMMER_PROFILE: profile, JAMMER_PLAYER: path.join(__dirname, 'fake-spotify.js'), JAMMER_NAME: name, JAMMER_BOOTSTRAP: JSON.stringify(bootstrap) } });
+  const kid = spawn(electron, ['.', `--remote-debugging-port=${port}`, '--disable-backgrounding-occluded-windows', '--disable-features=CalculateNativeWinOcclusion'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, JAMMER_PROFILE: profile, JAMMER_PLAYER: path.join(__dirname, 'fake-spotify.js'), JAMMER_NAME: name, JAMMER_QUIET: '1', JAMMER_BOOTSTRAP: JSON.stringify(bootstrap) } });
   let err = '';
   kid.stderr.on('data', (d) => { err += d; });
   kids.push({ kid, profile });
@@ -35,11 +35,16 @@ async function open(name, port, bootstrap) {
   for (let i = 0; i < 100; i++) { const r = await send('Runtime.evaluate', { expression: "!!window.jam && document.readyState === 'complete'", returnByValue: true }); if (r.result.result?.value) break; await wait(100); }
   const js = async (expression) => { const r = (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
   return {
-    name, errors, js, close: () => ws.close(),
+    name, errors, js, pid: kid.pid, said: () => err, close: () => ws.close(),
     view: () => js("window.jam.do('view').then(r=>r.data)"),
     click: (text) => js(`(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)}&&b.offsetParent);if(!b)throw new Error('no button: '+${JSON.stringify(text)}+' in '+document.body.innerText);b.click()})()`),
     async shot(file) { if (!shots) return; const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(shots, file), Buffer.from(r.result.data, 'base64')); },
   };
+}
+// Stops a whole process for a while, as if its PC had lost the network.
+function freeze(pid, on) {
+  const code = `Add-Type -Name N -Namespace W -MemberDefinition '[DllImport("ntdll.dll")] public static extern int NtSuspendProcess(IntPtr h); [DllImport("ntdll.dll")] public static extern int NtResumeProcess(IntPtr h);'; $h=(Get-Process -Id ${pid}).Handle; [W.N]::${on ? 'NtSuspendProcess' : 'NtResumeProcess'}($h)`;
+  assert.equal(execFileSync('powershell', ['-NoProfile', '-Command', code], { encoding: 'utf8' }).trim(), '0');
 }
 async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;;) { if (await fn()) return; if (Date.now() > end) throw new Error(`timed out waiting: ${what}`); await wait(80); } }
 
@@ -103,11 +108,20 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   await wait(500); await b.shot('4-lyrics.png');
   await b.click('Up next');
   await wait(400); await b.shot('5-queue.png');
-  await b.click('Stop listening together');
+  freeze(a.pid, true);
+  await until('connection lost', async () => (await b.view()).room?.lost, 25000);
+  await b.js("document.getElementById('next').click()");
+  await until('the friend plays on alone', async () => { const { now } = await b.view(); return now.track.name !== 'Halogen' && !now.paused; }, 3000);
+  await b.shot('6-lost.png');
+  freeze(a.pid, false);
+  await until('together again without pressing anything', async () => { const g = await gap(); return g.y.room && !g.y.room.lost && g.x.room.members.length === 1 && g.same && g.gap < 80; }, 30000);
+  step('a lost connection comes back by itself');
+  await b.click('Leave');
   await until('left', async () => !(await b.view()).room && !(await a.view()).room?.members.length);
   step('left the session');
   assert.deepEqual([...a.errors, ...b.errors], []);
-  step('no errors in either window');
+  for (const x of [a, b]) assert.doesNotMatch(x.said(), /uncaught/);
+  step('no errors in either window or behind it');
   a.close(); b.close();
   await net.destroy();
 })().then(() => 0, (e) => { console.error('FAILED', e.message); return 1; }).then(async (exit) => {

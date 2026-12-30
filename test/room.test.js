@@ -168,6 +168,62 @@ test('survives a dropped connection', async (t) => {
   close(j, 70, 'after reconnect');
 });
 
+test('a long dropout: both play on, every button works, and nobody has to join again', async (t) => {
+  const j = await jam(t, { durations: 7000 });
+  const asked = [];
+  j.B.on('invite', () => asked.push(1));
+  j.net.cut();
+  await wait(4500);
+  assert.deepEqual([j.pa.playing.uri, j.pb.playing.uri], [uri('2'), uri('2')], 'the next song starts on both');
+  assert.deepEqual([j.pa.paused, j.pb.paused, j.B.lost, j.A.lostFriends()], [false, false, true, [j.net.b.id]]);
+  j.B.sync.pause();
+  await wait(400);
+  assert.deepEqual([j.pb.paused, j.pb.playing.uri, j.pa.paused], [true, uri('2'), false], 'pausing stays with the song that is on');
+  j.B.sync.resume();
+  await wait(500);
+  j.B.sync.next();
+  await wait(500);
+  assert.deepEqual([j.pb.paused, j.pb.playing.uri], [false, uri('3')]);
+  j.net.restore();
+  await wait(2500);
+  assert.deepEqual([j.B.role, j.B.lost, j.A.members.size, j.A.lostFriends(), asked.length], ['guest', false, 1, [], 0]);
+  assert.equal(j.pb.playing.uri, j.pa.playing.uri);
+  // These songs are short, and the end of a song is left alone. The next one sorts it out.
+  for (let i = 0; i < 25 && Math.abs(j.gap()) > 50; i++) await wait(300);
+  await wait(300);
+  close(j, 70, 'after coming back');
+});
+
+test('a lost friend is let go after a while, or by leaving', async (t) => {
+  const j = await jam(t);
+  j.B.patience = () => 300;
+  j.net.cut();
+  await wait(500);
+  assert.deepEqual([j.B.role, j.B.problem], [null, 'Lost the connection to your friend.']);
+  j.net.restore();
+  await wait(200);
+  assert.deepEqual([j.B.role, j.B.invites.size], [null, 1], 'then it takes a press on Join');
+  j.B.join(j.net.a.id);
+  await wait(500);
+  j.B.patience = () => 60000;
+  j.net.cut();
+  await wait(100);
+  j.B.leave();
+  j.net.restore();
+  await wait(300);
+  assert.equal(j.B.role, null, 'who left is not pulled back in');
+});
+
+test('losing a friend during their advert starts the music again', async (t) => {
+  const j = await jam(t);
+  j.pa.ad = true; j.pa._set({ paused: false });
+  await wait(400);
+  assert.equal(j.pb.paused, true, 'waiting for the advert');
+  j.net.cut();
+  await wait(700);
+  assert.equal(j.pb.paused, false);
+});
+
 test('stays in step on a slow, jittery link', async (t) => {
   const j = await jam(t, { delay: 120, jitter: 60 });
   await wait(2500);

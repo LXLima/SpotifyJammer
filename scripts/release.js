@@ -1,6 +1,6 @@
 'use strict';
 // Publishes a new version: npm run release [patch|minor|major|current]
-// Apps that are open pick it up within half an hour, the others when they are opened.
+// Apps that are open pick it up within about five minutes, the others when they are opened.
 //
 // Safe to run again after a failure at any point: nobody sees anything until the very last
 // step, and a version that never got that far is finished instead of skipped.

@@ -9,16 +9,20 @@ const { applyIntent, positionAt } = require('./timeline');
 const { cleanIntent, cleanTimeline, cleanQueueEdit, cleanUris, str, num } = require('./wire');
 
 const SAME_ADD = 3000; // two people queueing one song this close together mean the same thing
+const PATIENCE = 30 * 60000; // how long a lost connection may take to come back
 
 class Room extends EventEmitter {
-  constructor({ net, player, sync }) {
+  // patience() says how long a guest keeps trying to get back to a host they lost.
+  constructor({ net, player, sync, patience = () => PATIENCE }) {
     super();
     this.net = net;
+    this.patience = patience;
     this.player = player;
     this.role = null; // 'host' | 'guest'
     this.clocks = new Map();
     this.invites = new Map(); // peer -> room id they invited us to
     this.members = new Map();
+    this.away = new Map(); // host: who lost the connection without leaving -> since when
     this.sync = sync || new Sync({ player, selfId: net.id, hostNow: () => this.hostNow(), lead: () => this._lead() });
     this.sync.on('intent', (i) => (this.role === 'host' ? this._decide(i, net.id) : this._sendIntent(i)));
     this.sync.on('enqueue', (uris) => this._add(uris, net.id));
@@ -105,6 +109,8 @@ class Room extends EventEmitter {
     this.membersTimer = null;
     this.adds.clear();
     this.members.clear();
+    this.away.clear();
+    this.net.wanted?.clear();
     this.sync.stop();
     this.problem = note;
     this.emit('change');
@@ -221,6 +227,7 @@ class Room extends EventEmitter {
           return;
         }
         this.members.set(id, { drift: null, ack: 0, ready: true });
+        this.away.delete(id);
         this._burst(id);
         this.net.send(id, { t: 'welcome', room: this.id });
         if (this.tl) this._sendTimeline(id);
@@ -316,9 +323,10 @@ class Room extends EventEmitter {
   // ---- connection ----
 
   _online(id) {
+    this.net.wanted?.delete(id);
     this.clocks.delete(id);
     this._burst(id);
-    if (this.role === 'guest' && id === this.host) { // the link blinked: pick the session back up
+    if (this.role === 'guest' && id === this.host) { // pick the session back up, wherever it is by now
       this.lost = false;
       clearTimeout(this.lostTimer);
       this.tl = null; this.started = false; this.seq = 0; this.seqAt = 0;
@@ -331,13 +339,31 @@ class Room extends EventEmitter {
 
   _offline(id) {
     this.invites.delete(id);
-    if (this.role === 'host') this._drop(id);
+    if (this.role === 'host' && this.members.has(id)) {
+      this.away.set(id, Date.now());
+      this.net.wanted?.add(id);
+      this._drop(id);
+    }
     if (this.role === 'guest' && id === this.host) {
       this.lost = true;
-      this.lostTimer = setTimeout(() => this._end('Lost the connection to your friend.'), 30000);
+      this.net.wanted?.add(id);
+      clearTimeout(this.lostTimer);
+      this.lostTimer = setTimeout(() => this._end('Lost the connection to your friend.'), this.patience());
+      this._goAlone();
     }
     this.emit('change');
   }
+
+  // Until the host is back we lead ourselves, so the music goes on and every button works.
+  _goAlone() {
+    const { tl } = this.sync;
+    if (!tl) return;
+    const waiting = tl.waiting.filter((id) => id === this.net.id);
+    const freed = tl.waiting.length > 0 && !waiting.length; // we were only waiting for them
+    this.sync.setTimeline({ ...tl, dj: this.net.id, kind: 'seek', waiting, at: freed ? this.hostNow() + this._lead() : tl.at });
+  }
+  // Who we are waiting for as the host. After a while they are simply gone.
+  lostFriends() { return [...this.away].filter(([id, since]) => this.net.friends[id] && Date.now() - since < PATIENCE).map(([id]) => id); }
 
   _burst(id) { for (let i = 0; i < 12; i++) setTimeout(() => this._pingOne(id), i * 40); }
   _pingOne(id) { this.net.send(id, { t: 'ping', a: Date.now() }); }

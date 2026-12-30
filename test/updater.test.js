@@ -78,7 +78,7 @@ test('an open app finds a new release by itself and counts down', async () => {
   await up.start();
   assert.equal(up.state, 'current');
   engine.latest = '0.3.1';
-  await time.pass(29 * MIN);
+  await time.pass(4 * MIN);
   assert.equal(engine.checks, 1);
   await time.pass(MIN);
   assert.deepEqual([up.state, up.seconds], ['installing', 10]);
@@ -92,11 +92,25 @@ test('an open app finds a new release by itself and counts down', async () => {
   assert.equal(engine.installs.length, 1, 'the installer starts once');
 });
 
+test('an open app looks every five minutes without showing it', async () => {
+  const { up, time, engine, seen } = setup();
+  await up.start();
+  await time.pass(20 * MIN);
+  assert.equal(engine.checks, 5);
+  assert.deepEqual(seen, ['checking', 'current']);
+  engine.offline = true;
+  await time.pass(10 * MIN);
+  assert.equal(up.state, 'failed', 'no claim to be up to date when nobody could tell');
+  engine.offline = false;
+  await time.pass(5 * MIN);
+  assert.deepEqual(seen, ['checking', 'current', 'failed', 'current']);
+});
+
 test('postponing holds for an hour, also when checks and sessions come by', async () => {
   const { up, s, time, engine } = setup();
   await up.start();
   engine.latest = '0.3.1';
-  await time.pass(30 * MIN + 4 * SEC);
+  await time.pass(5 * MIN + 4 * SEC);
   assert.equal(up.postpone(), true);
   assert.deepEqual([up.state, up.seconds], ['ready', null]);
   s.busy = true; up.installIfFree();
@@ -155,7 +169,7 @@ test('a second release replaces one that is still waiting', async () => {
   s.busy = true;
   await up.start();
   engine.latest = '0.3.2'; engine.slow = true;
-  await time.pass(30 * MIN);
+  await time.pass(5 * MIN);
   s.busy = false;
   assert.equal(up.installIfFree(), false, 'the newer one is still coming in');
   assert.deepEqual([up.state, up.version], ['downloading', '0.3.2']);
@@ -186,10 +200,10 @@ test('being offline leaves the app alone and keeps what was downloaded', async (
   await up.start();
   assert.deepEqual([up.state, up.error], ['failed', 'offline']);
   Object.assign(engine, { offline: false, latest: '0.3.1' }); s.busy = true;
-  await time.pass(30 * MIN);
+  await time.pass(5 * MIN);
   assert.equal(up.state, 'ready');
   engine.offline = true;
-  await time.pass(30 * MIN);
+  await time.pass(5 * MIN);
   assert.equal(up.state, 'ready');
 });
 
@@ -198,12 +212,12 @@ test('a failed or stuck download is tried again at the next check', async () => 
   s.busy = true;
   await up.start();
   engine.latest = '0.3.2'; engine.slow = true;
-  await time.pass(34 * MIN);
+  await time.pass(9 * MIN);
   assert.equal(up.state, 'downloading');
   await time.pass(2 * MIN);
   assert.equal(up.state, 'failed');
   engine.slow = false;
-  await time.pass(30 * MIN);
+  await time.pass(5 * MIN);
   assert.deepEqual([up.state, up.version, engine.downloads], ['ready', '0.3.2', ['0.3.1', '0.3.2', '0.3.2']]);
 });
 
@@ -222,7 +236,7 @@ test('an installer that does not work cannot keep closing the app', async () => 
   await b.time.pass(60 * MIN);
   assert.deepEqual([b.up.state, b.engine.installs.length, b.engine.autoInstallOnAppQuit], ['ready', 0, true]);
   b.engine.latest = '0.3.2';
-  await b.time.pass(31 * MIN);
+  await b.time.pass(6 * MIN);
   assert.deepEqual(b.engine.installs, [['0.3.2', true, true]]);
 });
 
