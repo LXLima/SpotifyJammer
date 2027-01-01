@@ -40,6 +40,7 @@ class Sync extends EventEmitter {
   _begin() {
     const s = this.player.state;
     this.listening = true;
+    this.voice = !!s?.voice;
     this._recount();
     if (this.tl && !this.isDj) this._saveQueue(s);
     this.player.on('state', this._onState);
@@ -77,6 +78,7 @@ class Sync extends EventEmitter {
     this.nudges = 0; this.lastSeek = 0; this.calib = null; this.graced = null;
     this.landed = 0; this.sent = new Set(); this.adrift = 0; this.ad = false; this.arrived = true;
     this.passed = new Map(); this.aims = []; this.trackCmd = null; clearTimeout(this.trackTimer); this.trackSince = Date.now();
+    this.called = false; // a DJ is about to play its first song
     this.away = null; this.givenUp = null; this.nextUp = []; this.speedAt = 0; this.fast = 0;
     this.before = []; // the songs we had, for Previous
     this.rewind = null; // the turn that our Spotify can go back to by itself, and from which song
@@ -151,6 +153,7 @@ class Sync extends EventEmitter {
     const moved = this._moved(old, tl);
     const same = !moved && old.position === tl.position && old.at === tl.at && isPaused(old) === isPaused(tl);
     this.tl = tl;
+    if (!old && !this.isDj) this._saveQueue(this.player.state); // the first song is somebody else's
     if (old && old.dj !== tl.dj) {
       this.purge = null;
       this.chose = false;
@@ -161,7 +164,7 @@ class Sync extends EventEmitter {
       if (this.running) this.again = true;
       return;
     }
-    if (moved) { this._newTurn(old, tl); this.emit('problem', null); }
+    if (moved) { this._newTurn(old, tl); this.called = false; this.emit('problem', null); }
     if (!same) { this.samples = []; this.nudges = 0; this.retries = 0; }
     this.rolled = null;
     clearTimeout(this.holdTimer);
@@ -180,6 +183,9 @@ class Sync extends EventEmitter {
     if (this.tl) this._count(s, before, here);
     if (this.ad && !s.ad && this.tl && this.isDj && is(TRACK, s.track?.uri) && this._afterAd(s, here)) this._propose('advance', s);
     if (!!s.ad !== !!this.ad) { this.ad = !!s.ad; this.emit('ad', this.ad); }
+    // While we follow, our Spotify only begins to talk because the person here turned their DJ on.
+    if (s.voice && !this.voice && this.tl && !this.isDj) this.called = true;
+    this.voice = !!s.voice;
     if (s.closed) { this.away = {}; this.pending = null; this.retries = 0; this.emit('closed'); }
     if (s.ad || !s.track) return;
     this._forget(s);
@@ -192,6 +198,7 @@ class Sync extends EventEmitter {
       return;
     }
     if (!this.tl) { this._propose('select', s); return; }
+    if (this.called) { this.called = false; if (!this.isDj) { this.pending = null; this._choose(s); return; } }
     if (this.pending) {
       if (!this._done(s)) { // our own command is still landing; _tick handles the timeout
         const { rewind } = this;

@@ -13,7 +13,7 @@ const SUGGESTED = [track('suggested'), track('suggested2')].map(entry);
 class FakePlayer extends EventEmitter {
   constructor({ lag = [20, 40], event = 8, clock = 0 } = {}) {
     super();
-    Object.assign(this, { lagRange: lag, event, clock, list: [], index: 0, queue: [], paused: true, base: 0, since: performance.now(), log: [], status: 'ready', plays: 0, speed: 1 });
+    Object.assign(this, { lagRange: lag, event, clock, list: [], index: 0, queue: [], paused: true, base: 0, since: performance.now(), log: [], status: 'ready', plays: 0, speed: 1, volume: 0.6 });
   }
   get list() { return this._list; }
   set list(l) { this._list = l.map((t) => entry({ ...t, queued: false })); }
@@ -38,19 +38,25 @@ class FakePlayer extends EventEmitter {
       const s = this.snap();
       if (this.wentBack) s.upcoming.splice(this.queue.length, 1); else s.upcoming.unshift({ ...s.track, uid: this.playing.uid || '', queued: !!this.playing.queued });
       this.wentBack = false;
-      this.state = s;
-      setTimeout(() => this.emit('state', s), this.event);
-      setTimeout(() => { this.state = this.snap(); this.emit('state', this.state); }, this.event + 120);
+      this._tell(s);
+      setTimeout(() => this._tell(this.snap(), 0), this.event + 120);
       this.lastPlay = this.plays;
       return;
     }
     this.lastPlay = this.plays;
-    this.state = this.snap(); const s = this.state; setTimeout(() => this.emit('state', s), this.event); }
+    this._tell(this.snap());
+  }
+  // What is known of the client changes at the moment it says so, never before.
+  _tell(s, ms = this.event) {
+    this.state ||= s;
+    const tell = () => { if (!this.gone) { this.state = s; this.emit('state', s); } };
+    if (ms) setTimeout(tell, ms); else tell();
+  }
   snap() {
     const upcoming = [...this.queue, ...this.list.slice(this.index + 1), ...SUGGESTED].slice(0, 30).map((t) => ({ ...t }));
     if (this.old) for (const t of upcoming) { delete t.uid; delete t.queued; } // as SpotifyJammer 0.2.0 saw it
     const { uid, queued, ...playing } = this.playing || {};
-    return { track: this.playing ? playing : null, speed: this.speed, paused: this.paused, position: this.pos(), ts: Date.now(), upcoming, queued: this.queue.map((t) => t.uri), ad: !!this.ad, buffering: !!this.buffering };
+    return { track: this.playing ? playing : null, speed: this.speed, paused: this.paused, position: this.pos(), ts: Date.now(), upcoming, queued: this.queue.map((t) => t.uri), ad: !!this.ad || !!this.voice, voice: !!this.voice, buffering: !!this.buffering };
   }
   // Loading: sound and position freeze, and the client says it is buffering.
   async stallFor(ms) { const p = this.pos(); this.buffering = true; this._set({ position: p }); await wait(ms); this.buffering = false; this._set({ position: p }); }
@@ -70,6 +76,15 @@ class FakePlayer extends EventEmitter {
   }
   async sample() { if (this.gone) throw new Error('Spotify is not connected'); return this.snap(); }
   async play(tracks, position = 0, paused = false) { this.log.push('play'); await this.lag(); await this.lag(); this.list = tracks; this.index = 0; this.plays++; this.started = performance.now(); this._set({ playing: this.list[0], position, paused }); }
+  // Spotify's DJ: it talks for a moment, then plays songs nobody knew of.
+  async playDj(tracks, ms = 900) {
+    await this.lag();
+    this.plays++;
+    this.voice = true;
+    this._set({ playing: { ...track('voice'), uri: 'spotify:narration:x' }, position: 0, paused: false });
+    clearTimeout(this.end);
+    this.end = setTimeout(() => { this.voice = false; this.list = tracks; this.index = 0; this.plays++; this._set({ playing: this.list[0], position: 0, paused: false }); }, ms);
+  }
   async pause() { this.log.push('pause'); await this.lag(); this._set({ paused: true }); }
   async resume() { this.log.push('resume'); await this.lag(); this._set({ paused: false }); }
   async seek(ms) {
@@ -94,6 +109,7 @@ class FakePlayer extends EventEmitter {
     this.plays++; this.index--; this.wentBack = true;
     this._set({ playing: this.list[this.index], position: 0, paused: false });
   }
+  async setVolume(to) { this.log.push('volume'); await wait(this.event); this.volume = to; this.emit('volume'); }
   async setQueue(uris, replaceAll = false) {
     this.log.push('setQueue');
     if (performance.now() - (this.started ?? -1e9) < 2500) { this.log.push('clogged'); await this.serial(5000); }

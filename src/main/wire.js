@@ -41,6 +41,8 @@ class Decoder {
 
 const TRACK = /^spotify:(track|episode):[A-Za-z0-9]{22}$/;
 const PLAYLIST = /^spotify:(playlist:[A-Za-z0-9]{22}|user:[^:\s]{1,80}:playlist:[A-Za-z0-9]{22}|collection:tracks)$/;
+// Spotify's DJ is made up while it plays, for one person: a playlist without songs.
+const DJ = /^spotify:playlist:37i9dQZF1EYkqdzj(48dyYq|8OSOas|dvy3mw|icdiyA|mSSxKE|rzxMWI)$/;
 const IMAGE = /^https:\/\/[a-z0-9-]+\.(scdn\.co|spotifycdn\.com)\/[\w\-/.%]+$/;
 
 // RegExp.test turns anything into text first, so an array holding an address would pass.
@@ -87,11 +89,11 @@ function cleanQueueEdit(m) {
 }
 function cleanPlaylist(p) {
   if (!p || !is(PLAYLIST, p.uri)) return null;
-  return { uri: p.uri, name: str(p.name), owner: str(p.owner), image: is(IMAGE, p.image) ? p.image : '', count: num(p.count, 0, 1e6) };
+  return { uri: p.uri, name: str(p.name), owner: str(p.owner), image: is(IMAGE, p.image) ? p.image : '', count: num(p.count, 0, 1e6), ...(DJ.test(p.uri) && { dj: true }) };
 }
 
 // What people can send each other during a song. Anything else a peer sends is not shown.
 const REACTIONS = { '❤️': 'Love', '🔥': 'Fire', '😂': 'Laughing', '🤯': 'Mind blown', '😭': 'Crying', '🙌': 'Hands up' };
 const isReaction = (e) => typeof e === 'string' && Object.hasOwn(REACTIONS, e);
 
-module.exports = { REACTIONS, isReaction, encode, Decoder, TRACK, PLAYLIST, IMAGE, is, str, num, cleanTrack, cleanTracks, cleanIntent, cleanTimeline, cleanPlaylist, cleanUris, cleanQueueEdit };
+module.exports = { REACTIONS, isReaction, encode, Decoder, TRACK, PLAYLIST, DJ, IMAGE, is, str, num, cleanTrack, cleanTracks, cleanIntent, cleanTimeline, cleanPlaylist, cleanUris, cleanQueueEdit };

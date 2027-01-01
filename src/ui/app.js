@@ -146,14 +146,42 @@ function now() {
   const t = v.now?.track;
   const dir = Date.now() - back < 3000 ? -1 : 1;
   const waiting = v.room?.waiting.length;
-  words($('title'), v.now?.ad ? 'Advert' : t?.name || 'Nothing playing', dir);
-  words($('artist'), waiting ? 'Waiting for an advert to finish, then you both carry on' : t ? [t.artists, t.album].filter(Boolean).join(' · ') : 'Play something in Spotify', dir);
+  words($('title'), v.now?.ad ? (v.now.voice ? 'Your DJ is talking' : 'Advert') : t?.name || 'Nothing playing', dir);
+  words($('artist'), waiting ? (v.now?.voice ? 'Only you hear this. Then you both carry on' : 'Waiting for an advert or a DJ to finish, then you both carry on') : t ? [t.artists, t.album].filter(Boolean).join(' · ') : 'Search for a song, or play one of your playlists', dir);
   showCover(t?.image || '', dir);
   const paused = v.now?.paused !== false;
   document.body.classList.toggle('paused', paused);
   $('toggle').querySelector('path').setAttribute('d', paused ? PLAY : PAUSE);
   $('toggle').setAttribute('aria-label', paused ? 'Play' : 'Pause');
   for (const id of ['toggle', 'prev', 'next', 'bar']) $(id).disabled = !t || v.spotify !== 'ready';
+}
+
+// ---- volume: only what you hear yourself ----
+let loud = null; // { to, at }: set here just now, while Spotify may still report the old one
+let loudSent = 0;
+let loudTimer;
+let before = 0; // what Mute goes back to
+const loudness = () => (loud && Date.now() - loud.at < 900 ? loud.to : Math.round((v.volume || 0) * 100));
+function volume() {
+  const at = loudness();
+  before ||= at;
+  for (const id of ['volume', 'mute']) $(id).disabled = v.spotify !== 'ready' || v.volume === null;
+  $('volume').value = at;
+  $('volume').style.setProperty('--p', at / 100);
+  $('volume').setAttribute('aria-valuetext', `${at}%`);
+  $('mute').dataset.level = Math.ceil(at / 50);
+  $('mute').title = at ? 'Mute' : 'Unmute'; $('mute').setAttribute('aria-label', $('mute').title);
+}
+function setVolume(to) {
+  if (!v || $('volume').disabled) return;
+  loud = { to: Math.min(100, Math.max(0, Math.round(to))), at: Date.now() };
+  volume();
+  clearTimeout(loudTimer);
+  loudTimer = setTimeout(() => { // while the slider moves, a few times a second is plenty
+    loudSent = Date.now();
+    tap('volume', { to: loud.to / 100 });
+    loudTimer = setTimeout(volume, 950); // from then on, what Spotify says
+  }, Math.max(0, loudSent + 40 - Date.now()));
 }
 
 let heard = null; // the last change to the music that we know of
@@ -168,7 +196,7 @@ function lane() {
   const known = all.filter((m) => m.drift !== null);
   const gap = known.length > 1 ? Math.round(Math.max(...known.map((m) => m.drift)) - Math.min(...known.map((m) => m.drift))) : null;
   const shut = others.find((m) => m.ready === false);
-  $('gap').textContent = lost ? `Reconnecting to ${others.find((m) => m.id === r.host)?.name || others[0]?.name || 'your friend'}…` : !others.length ? (r.role === 'guest' ? 'Joining…' : 'Waiting for your friend') : shut ? `${shut.name}'s Spotify is not open` : !r.dj ? 'Play a song in Spotify to begin' : gap === null ? 'Lining up…' : v.now?.paused ? 'Paused together' : `${gap} ms apart`;
+  $('gap').textContent = lost ? `Reconnecting to ${others.find((m) => m.id === r.host)?.name || others[0]?.name || 'your friend'}…` : !others.length ? (r.role === 'guest' ? 'Joining…' : 'Waiting for your friend') : shut ? `${shut.name}'s Spotify is not open` : !r.dj ? 'Play a song to begin' : gap === null ? 'Lining up…' : v.now?.paused ? 'Paused together' : `${gap} ms apart`;
   const dj = r.dj === v.me.id ? 'your' : others.find((m) => m.id === r.dj)?.name;
   $('dj').textContent = lost ? 'The music carries on here' : !dj ? '' : dj === 'your' ? 'Playing from your queue' : `Playing from ${dj}'s queue`;
   draw('there', others.map((m) => [m.id, m.name]), $('there'), () => (others.length ? others.map((m) => face(m.name)) : [el('span', { className: 'face gone' })]));
@@ -217,7 +245,7 @@ function update(x = fact) {
   prepare([...upNext().slice(0, 3), past[past.length - 1]].map((s) => s?.image).filter(Boolean));
 }
 function foresee(track, upcoming, ms = 4000) {
-  if (!track?.name || v.spotify !== 'ready' || v.now?.ad) return;
+  if (!track?.name || v.spotify !== 'ready' || !v.now?.track || v.now.ad) return;
   const via = hop?.via || new Set();
   via.add(v.now.track.uri);
   hop = { track, upcoming, via, at: Date.now(), until: Date.now() + ms };
@@ -285,9 +313,9 @@ window.jam.onReaction(({ e, by }) => {
 
 function tabs() {
   const owners = v.friends.filter((f) => f.online);
-  if (!['next', 'lyrics', 'me'].includes(tab) && !owners.some((f) => f.id === tab)) { tab = 'next'; open = null; }
+  if (!['next', 'search', 'lyrics', 'me'].includes(tab) && !owners.some((f) => f.id === tab)) { tab = 'next'; open = null; }
   draw('tabs', [owners.map((f) => [f.id, f.name]), tab], $('tabs'), () =>
-    [['next', 'Up next'], ['lyrics', 'Lyrics'], ['me', 'My playlists'], ...owners.map((f) => [f.id, `${f.name}'s playlists`])].map(([id, name]) => {
+    [['next', 'Up next'], ['search', 'Search'], ['lyrics', 'Lyrics'], ['me', 'My playlists'], ...owners.map((f) => [f.id, `${f.name}'s playlists`])].map(([id, name]) => {
       const b = btn(name, () => show(id));
       b.classList.toggle('on', id === tab);
       if (id === tab) b.setAttribute('aria-current', 'page');
@@ -318,6 +346,7 @@ function show(id) {
   render();
   $('pane').scrollTop = 0;
   if (id === 'lyrics') follow(false);
+  else if (id === 'search') $('find-song').select();
   else if (id !== 'next') load(id);
 }
 
@@ -345,12 +374,12 @@ async function look(owner, p) {
 function trackRow(t, i, play) {
   const go = btn('', play, 'play');
   go.append(glyph(PLAY)); go.setAttribute('aria-label', `Play ${t.name}`);
-  const row = el('div', { className: 'row click song' }, art(el('div', { className: 'art' }, go), t.image),
+  const row = el('div', { className: 'row click song' }, art(el('div', { className: 'art' }, go), small(t.image)),
     el('div', {}, el('b', { textContent: t.name }), el('small', { textContent: t.artists })),
     el('div', { className: 'acts' }, btn('Queue', (e) => enqueue(t, e.currentTarget), 'quiet')), el('time', { textContent: t.duration ? clock(t.duration) : '' }));
   row.tabIndex = 0;
   row.dataset.uri = t.uri;
-  row.classList.toggle('picked', open.picked === i);
+  row.classList.toggle('picked', open?.picked === i);
   row.addEventListener('focusin', () => {
     for (const r of $('pane').querySelectorAll('.picked')) r.classList.remove('picked');
     row.classList.add('picked');
@@ -360,16 +389,51 @@ function trackRow(t, i, play) {
   row.onkeydown = (e) => { if (e.key === 'Enter' && e.target === row) play(); else step(row, e); };
   return row;
 }
-function mark() { for (const r of $('pane').querySelectorAll('.song')) r.classList.toggle('live', r.dataset.uri === v.now?.track?.uri); }
+const adding = new Set(); // queued a moment ago, and not in the queue yet
+function mark() {
+  const waits = new Set([...upNext().filter((t) => t.queued).map((t) => t.uri), ...adding]);
+  for (const r of $('pane').querySelectorAll('.song')) {
+    r.classList.toggle('live', r.dataset.uri === v.now?.track?.uri);
+    const b = r.querySelector('.acts button'); const text = waits.has(r.dataset.uri) ? 'Queued' : 'Queue';
+    if (b.textContent !== text) b.textContent = text;
+  }
+}
 // Grey shapes where songs or lines will be.
 const bones = (what, ...kids) => { const n = el('div', { className: 'bones' }, ...kids); n.setAttribute('role', 'status'); n.setAttribute('aria-label', what); return n; };
 const long = (n, i) => { n.style.setProperty('--long', `${34 + ((i * 29) % 41)}%`); return n; };
 const rowBones = (what) => bones(what, ...Array.from({ length: 9 }, (_, i) => long(el('div', { className: 'row' }, el('div', { className: 'art' }), el('div', {}, el('b'), el('small'))), i)));
+// A list of hundreds of songs would hold everything up if it were built at once. So it starts with
+// what fits on the screen, and the rest is there before you have scrolled to it.
+const AT_ONCE = 30;
+const HEIGHT = 58; // of a row
+function growing(count, make) {
+  const more = (from, n) => Array.from({ length: Math.min(n, count - from) }, (_, i) => make(from + i));
+  const rows = more(0, AT_ONCE);
+  let built = rows.length;
+  if (built === count) return rows;
+  const rest = el('div', { className: 'rest' }); // keeps the scrollbar honest
+  const fit = () => { rest.style.height = `${(count - built) * HEIGHT}px`; };
+  fit();
+  const near = new IntersectionObserver(([{ isIntersecting, boundingClientRect: at, rootBounds }]) => {
+    if (!rest.isConnected) { near.disconnect(); return; }
+    if (!isIntersecting) return;
+    const next = more(built, Math.max(AT_ONCE, Math.ceil((rootBounds.bottom - at.top) / HEIGHT)));
+    built += next.length;
+    rest.before(...next);
+    fit();
+    mark();
+    near.disconnect();
+    if (built < count) near.observe(rest); else rest.remove(); // look again: it may still be near
+  }, { root: $('pane'), rootMargin: '900px' });
+  near.observe(rest);
+  return [...rows, rest];
+}
 // The arrow keys move between rows.
 function step(row, e) {
-  if (e.altKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return false;
+  if (e.altKey || e.ctrlKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return false;
   const rows = [...$('pane').querySelectorAll('.row')];
-  rows[rows.indexOf(row) + (e.key === 'ArrowUp' ? -1 : 1)]?.focus();
+  const to = rows.indexOf(row) + (e.key === 'ArrowUp' ? -1 : 1);
+  if (to < 0) $('find-song')?.focus(); else rows[to]?.focus();
   e.preventDefault();
   return true;
 }
@@ -381,17 +445,105 @@ const finder = (id, label, value, set) => {
 };
 
 async function enqueue(t, from) {
-  const keys = from.matches(':focus-visible');
-  const add = (force) => act('queue', { uri: t.uri, force });
+  const keys = from.matches('button:focus-visible'); // not from the search box: you may be typing the next one
+  const add = async (force) => {
+    adding.add(t.uri); mark();
+    const done = () => { adding.delete(t.uri); mark(); };
+    try { const r = await act('queue', { uri: t.uri, force }); if (r?.duplicate) done(); else setTimeout(done, 3000); return r; } catch (e) { done(); throw e; }
+  };
   try {
     const r = await add(false);
-    if (!r?.duplicate) { toast(`Queued ${t.name}`); return; }
+    if (!r?.duplicate) { toast(`${r.playing ? 'Playing' : 'Queued'} ${t.name}`); return; }
     toast(v.now?.track?.uri === t.uri ? `Playing now: ${t.name}` : `Already up next: ${t.name}`, { name: 'Add anyway', run: () => {
       if (keys && from.isConnected) from.focus();
       add(true).then(() => toast(`Queued ${t.name} again`)).catch(() => {});
     } });
     if (keys) $('toast').querySelector('button').focus();
   } catch { /* act has said why */ }
+}
+
+// Spotify's DJ has no songs to look at: it makes them up while it plays.
+function djRow(p) {
+  const start = () => { toast('Starting your DJ…'); act('playDj', { uri: p.uri }).then(() => $('toast').classList.remove('show')).catch(() => {}); };
+  const go = btn('', start, 'play');
+  go.append(glyph(PLAY)); go.setAttribute('aria-label', `Play ${p.name}`);
+  const row = el('div', { className: 'row click', tabIndex: 0 }, art(el('div', { className: 'art' }, go), p.image),
+    el('div', {}, el('b', { textContent: p.name }), el('small', { textContent: 'Picks songs for you. Only you hear it talk.' })));
+  row.onclick = start;
+  row.onkeydown = (e) => { if (e.key === 'Enter' && e.target === row) start(); else step(row, e); };
+  return row;
+}
+
+// ---- search ----
+let typed = '';
+let found = null; // { q, loading?, error?, tracks?, of: what those tracks answer }
+let findTimer;
+const answers = new Map(); // so that taking back a letter costs nothing
+const asked = new Map(); // on their way
+async function answer(q) {
+  if (answers.has(q)) return { data: answers.get(q) };
+  if (!asked.has(q)) asked.set(q, window.jam.do('search', { q }).finally(() => asked.delete(q)));
+  const r = await asked.get(q);
+  if (r.data) answers.set(q, r.data);
+  if (answers.size > 40) answers.delete(answers.keys().next().value);
+  return r;
+}
+function find(text, pause = 200) {
+  typed = text;
+  clearTimeout(findTimer);
+  const q = text.trim().toLowerCase();
+  if (found?.q === q && !found.error) return;
+  if (!q || answers.has(q)) { found = q ? { q, of: q, tracks: answers.get(q) } : null; render(); $('pane').scrollTop = 0; return; }
+  findTimer = setTimeout(async () => {
+    const mine = found = { q, loading: true, tracks: found?.tracks, of: found?.of };
+    render();
+    const r = await answer(q);
+    if (found !== mine) return;
+    found = r.error ? { q, error: r.error } : { q, of: q, tracks: r.data };
+    render();
+    $('pane').scrollTop = 0;
+  }, pause);
+}
+// Type, Enter, and the first song found is queued. The next one can be typed right away.
+async function queueFirst(box) {
+  const q = box.value.trim().toLowerCase();
+  find(box.value, 0);
+  if (!q) return;
+  box.select();
+  const [t] = (await answer(q)).data || [];
+  if (t) enqueue(t, box);
+}
+function searchPane(node) {
+  draw('pane', ['search'], node, () => {
+    drawn.found = null;
+    const box = el('input', { id: 'find-song', placeholder: 'Search for a song', value: typed, autocomplete: 'off', spellcheck: false, maxLength: 200 });
+    box.setAttribute('aria-label', 'Search for a song');
+    box.oninput = () => find(box.value);
+    box.onkeydown = (e) => {
+      if (e.key === 'Enter') { if (!e.repeat) queueFirst(box); } else if (e.ctrlKey) return;
+      else if (e.key === 'ArrowDown') { e.preventDefault(); $('found').querySelector('.row[tabindex]')?.focus(); }
+      else if (e.key === 'Escape' && box.value) { box.value = ''; find(''); }
+    };
+    return [el('div', { className: 'bar' }, box), el('div', { id: 'found' })];
+  });
+  const f = found; const ready = v.spotify === 'ready';
+  $('found').classList.toggle('stale', !!(f?.loading && f.tracks));
+  draw('found', [ready, f?.of, f?.error, !!f?.tracks, !!f?.loading && !f.tracks], $('found'), () => {
+    if (!ready && !f?.tracks) return [blank('Waiting for Spotify', 'You can search once Spotify is connected.')];
+    if (!f) return [blank('Find any song', 'Type a song and press Enter to queue the first one found. In a session it is in the queue for everyone.')];
+    if (f.error) return [blank('Could not search', f.error, btn('Try again', () => find(typed, 0)))];
+    if (!f.tracks) return [rowBones('Searching')];
+    if (!f.tracks.length) return [blank('Nothing found', 'Try fewer words, or only the artist.')];
+    enter($('found'), '.row');
+    return f.tracks.map((t, i) => trackRow(t, i, () => playFound(t)));
+  });
+}
+// Plays right away, and what was up next still follows.
+function playFound(t) {
+  back = 0;
+  const list = upNext(); const rest = list.filter((x) => !x.queued && x.uri !== t.uri);
+  foresee(t, [...list.filter((x) => x.queued), ...rest]);
+  act('play', { owner: 'search', tracks: [t, ...rest], index: 0 }).catch(giveUp);
 }
 
 // ---- up next ----
@@ -501,6 +653,7 @@ function queueRow() {
   row.onfocus = () => { for (const r of $('pane').querySelectorAll('.q')) reach(r, r === row); };
   row.onkeydown = (e) => {
     const up = e.key === 'ArrowUp'; const down = e.key === 'ArrowDown';
+    if ((up || down) && e.ctrlKey) return; // the volume
     if ((up || down) && e.altKey) doTo(row, up ? 'up' : 'down');
     else if (step(row, e)) return;
     else if (e.key === 'Delete') doTo(row, 'remove');
@@ -521,7 +674,7 @@ function fill(row, t, i, list) {
   row.sig = sig;
   const [n, cover, words, tools, time] = row.children;
   n.textContent = i + 1;
-  art(cover, t.image);
+  art(cover, small(t.image));
   words.firstChild.textContent = t.name;
   words.lastChild.firstChild.textContent = t.artists;
   words.lastChild.lastChild.textContent = note;
@@ -540,14 +693,14 @@ function queuePane(node) {
       const list = el('div', { id }); list.setAttribute('role', 'list'); list.setAttribute('aria-label', name);
       return el('section', {}, el('h3', { textContent: name }), list);
     }), el('div', { id: 'drop', hidden: true })),
-    el('div', { id: 'q-none', className: 'blank' }, el('strong', { textContent: 'Nothing up next' }), el('p'), btn('Browse my playlists', () => show('me')))]);
+    el('div', { id: 'q-none', className: 'blank' }, el('strong', { textContent: 'Nothing up next' }), el('p'), el('div', {}, btn('Search for a song', () => show('search'), 'go'), btn('Browse my playlists', () => show('me'))))]);
   const editable = !!v.queue?.editable;
   if (drag && !editable) { endDrag(false); return; }
   if (drag) return; // the list holds still under the pointer; the drop uses the latest one
   const list = upNext();
   $('q-why').textContent = (list.length && !editable && v.queue?.reason) || '';
   $('q-none').hidden = list.length > 0;
-  $('q-none').children[1].textContent = v.spotify === 'ready' ? 'Play a playlist, or press Queue next to a song.' : 'Songs show up here once Spotify is connected.';
+  $('q-none').children[1].textContent = v.spotify === 'ready' ? 'Find a song to queue, or play a playlist.' : 'Songs show up here once Spotify is connected.';
   $('q-none').lastChild.hidden = v.spotify !== 'ready';
   $('queue').classList.toggle('fixed', !editable);
 
@@ -687,7 +840,7 @@ function lyricsPane(node) {
     line = -1; held = 0;
     node.scrollTop = 0;
     if (l === 'off') return [blank('Lyrics are turned off', '', btn('Turn on lyrics', () => tap('settings', { lyrics: true })))];
-    if (l === 'ad') return [blank('An advert is playing', 'Lyrics come back with the next song.')];
+    if (l === 'ad') return [blank(v.now.voice ? 'Your DJ is talking' : 'An advert is playing', 'Lyrics come back with the next song.')];
     if (l === 'closed') return [blank('Waiting for Spotify', 'Lyrics show up here once Spotify is connected.')];
     if (l === 'nothing') return [blank('Nothing playing', 'Play a song to see its lyrics.')];
     if (l.loading) return [bones('Looking for lyrics', ...Array.from({ length: 8 }, (_, i) => long(el('div', { className: 'bone' }), i * 3 + 1)))];
@@ -749,7 +902,7 @@ let place = '';
 function pane() {
   fillPane($('pane'));
   mark();
-  const l = tab === 'lyrics' ? `${v.now?.track?.uri} ${!!$('lines')}` : open ? `${open.p.uri} ${!!open.loading}` : tab === 'next' ? '' : !lists[tab]?.items;
+  const l = tab === 'lyrics' ? `${v.now?.track?.uri} ${!!$('lines')}` : open ? `${open.p.uri} ${!!open.loading}` : ['next', 'search'].includes(tab) ? '' : !lists[tab]?.items;
   const old = place;
   place = `${tab} ${l}`;
   if (place === old) return;
@@ -759,6 +912,7 @@ function pane() {
 function fillPane(node) {
   if (tab === 'next') { queuePane(node); return; }
   if (tab === 'lyrics') { lyricsPane(node); return; }
+  if (tab === 'search') { searchPane(node); return; }
   if (open) {
     const { p, owner } = open;
     const key = `${owner}|${p.uri}`;
@@ -783,10 +937,9 @@ function fillPane(node) {
       head.append(finder('filter', 'Find in playlist', open.filter, (x) => { open.filter = x; }));
       const q = open.filter.toLowerCase();
       const hits = open.tracks.map((t, i) => [t, i]).filter(([t]) => !q || `${t.name} ${t.artists} ${t.album}`.toLowerCase().includes(q));
-      const rows = hits.slice(0, 500).map(([t, i]) => trackRow(t, i, () => play(i)));
+      const rows = growing(hits.length, (k) => { const [t, i] = hits[k]; return trackRow(t, i, () => play(i)); });
       const part = open.tracks.length > 500 && (owner !== 'me' || p.uri.includes('collection')); // see play in main.js
-      const notes = [hits.length > 500 && `Showing 500 of ${hits.length}. Search to find the rest.`, part && 'Playing sends 500 songs at most, starting just before the one you pick.'].filter(Boolean);
-      if (notes.length) rows.push(el('p', { className: 'empty', textContent: notes.join(' ') }));
+      if (part) rows.push(el('p', { className: 'empty', textContent: 'Playing sends 500 songs at most, starting just before the one you pick.' }));
       if (!hits.length) rows.push(el('p', { className: 'empty', textContent: q ? 'No songs match.' : 'No playable songs here.' }));
       return [head, ...rows];
     });
@@ -801,7 +954,9 @@ function fillPane(node) {
     const q = filter.toLowerCase();
     const hits = l.items.filter((p) => !q || `${p.name} ${p.owner}`.toLowerCase().includes(q));
     const head = el('div', { className: 'bar' }, finder('find-list', 'Find a playlist', filter, (x) => { filter = x; }));
-    return [head, hits.length ? '' : el('p', { className: 'empty', textContent: 'No playlists match.' }), ...hits.map((p) => {
+    return [head, hits.length ? '' : el('p', { className: 'empty', textContent: 'No playlists match.' }), ...growing(hits.length, (k) => {
+      const p = hits[k];
+      if (p.dj) return djRow(p);
       const row = el('div', { className: 'row click', tabIndex: 0 }, art(el('div', { className: 'art' }), p.image), el('div', {}, el('b', { textContent: p.name }), el('small', { textContent: p.owner })), el('span'), el('time', { textContent: p.count ? `${p.count} songs` : '' }));
       row.onclick = () => look(owner, p);
       row.onkeydown = (e) => { if (e.key === 'Enter') look(owner, p); else step(row, e); };
@@ -837,11 +992,12 @@ function reconnected() {
   wasReady = ready;
   if (!ready) return;
   askAgain();
+  if (found?.error) find(typed, 0);
   if (open?.error) look(open.owner, open.p);
   else if (tab === 'me' && !open) load(tab);
 }
 
-function render() { if (!v) return; winter(Date.now() < WINTER_ENDS && v.settings.winter !== false); reconnected(); version(); people(); notice(); now(); lane(); beads(); tabs(); pane(); }
+function render() { if (!v) return; winter(Date.now() < WINTER_ENDS && v.settings.winter !== false); reconnected(); version(); people(); notice(); now(); volume(); lane(); beads(); tabs(); pane(); }
 
 // Where the song is right now. After a jump, trust the jump until the player reports it.
 let jump = null;
@@ -878,6 +1034,10 @@ setInterval(frame, 200);
 const barAt = () => ($('bar').value / 1000) * (v.now?.track?.duration || 0);
 $('bar').oninput = () => { dragging = true; $('bar').style.setProperty('--p', $('bar').value / 1000); $('elapsed').textContent = clock(barAt()); };
 $('bar').onchange = () => { dragging = false; seek(barAt()); };
+$('volume').oninput = () => setVolume($('volume').value);
+$('volume').onchange = () => { before = loudness() || before; };
+$('mute').onclick = () => { const at = loudness(); if (at) before = at; setVolume(at ? 0 : before || 50); };
+$('mute').parentNode.addEventListener('wheel', (e) => { e.preventDefault(); setVolume(loudness() - Math.sign(e.deltaY) * Math.max(1, Math.min(5, Math.abs(e.deltaY) / 20))); }, { passive: false });
 $('toggle').onclick = () => tap('toggle');
 $('next').onclick = skip;
 $('prev').onclick = previous;
@@ -894,7 +1054,18 @@ $('open-settings').onclick = () => {
 };
 $('s-trim').oninput = () => { $('s-trim-out').textContent = `${$('s-trim').value} ms`; tap('settings', { trim: Number($('s-trim').value) }); };
 $('settings').onclose = () => tap('settings', { name: $('s-name').value, shareLibrary: $('s-share').checked, autoJoin: $('s-auto').checked, rejoin: $('s-rejoin').checked, background: $('s-background').checked, winter: $('s-winter').checked, lyrics: $('s-lyrics').checked });
-document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.target.closest('input,button,dialog')) { e.preventDefault(); tap('toggle'); } });
+document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.target.closest('input:not([type=range]),button,dialog')) { e.preventDefault(); tap('toggle'); } });
+document.addEventListener('keydown', (e) => { // looks in the open playlist, or else in all of Spotify
+  if (!v || !e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f' || $('settings').open) return;
+  e.preventDefault();
+  if (!$('filter') && !$('find-list') && tab !== 'search') show('search');
+  ($('filter') || $('find-list') || $('find-song'))?.select();
+});
+document.addEventListener('keydown', (e) => {
+  if (!v || !e.ctrlKey || e.altKey || e.shiftKey || !['ArrowUp', 'ArrowDown'].includes(e.key) || $('settings').open) return;
+  e.preventDefault();
+  setVolume(loudness() + (e.key === 'ArrowUp' ? 5 : -5));
+});
 document.addEventListener('keydown', (e) => {
   if (!v || e.ctrlKey || e.altKey || e.metaKey || !/^[1-9]$/.test(e.key) || e.target.closest('input:not([type=range]),dialog')) return;
   const one = Object.keys(v.reactions)[e.key - 1];

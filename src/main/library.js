@@ -3,6 +3,7 @@
 // ask, only for playlists in our library, and only while sharing is switched on.
 const { cleanPlaylist, cleanTracks, PLAYLIST, num, str } = require('./wire');
 const PAGE = 200;
+const FOUND = 40; // songs per search
 
 class Library {
   constructor({ net, room, bridge, store }) {
@@ -15,7 +16,16 @@ class Library {
 
   async playlists(owner) {
     const list = owner === 'me' ? await this.bridge.call('library') : await this._ask(owner, 'playlists');
-    return (Array.isArray(list) ? list : []).slice(0, 5000).map(cleanPlaylist).filter(Boolean);
+    // A DJ only works for the person it belongs to.
+    return (Array.isArray(list) ? list : []).slice(0, 5000).map(cleanPlaylist).filter((p) => p && (owner === 'me' || !p.dj));
+  }
+
+  async _mine() { return (await this.playlists('me')).filter((p) => !p.dj); }
+
+  // Songs from all of Spotify.
+  async search(text) {
+    const q = str(text).trim();
+    return q ? cleanTracks(await this.bridge.call('search', { q, limit: FOUND }), FOUND) : [];
   }
 
   async tracks(owner, uri, onProgress = () => {}) {
@@ -87,8 +97,8 @@ class Library {
     try {
       if (!this.store.get('shareLibrary')) throw new Error('They are not sharing their playlists.');
       if (this.bridge.status !== 'ready') throw new Error('Their Spotify is not open.');
-      if (m.what === 'playlists') { this.shared = await this.playlists('me'); reply({ data: this.shared }); return; }
-      if (!this.shared) this.shared = await this.playlists('me');
+      if (m.what === 'playlists') { this.shared = await this._mine(); reply({ data: this.shared }); return; }
+      if (!this.shared) this.shared = await this._mine();
       if (!this.shared.some((p) => p.uri === m.uri)) throw new Error('That playlist is not shared.');
       reply({ data: await this.bridge.call('tracks', { uri: m.uri, offset: num(m.offset, 0, 1e5), limit: PAGE }) });
     } catch (e) { reply({ error: e.message }); } finally {

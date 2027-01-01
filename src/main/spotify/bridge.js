@@ -14,7 +14,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 class Bridge extends EventEmitter {
   constructor({ port = 0, savePort = () => {} } = {}) {
     super();
-    Object.assign(this, { port, savePort, status: 'searching', state: null, id: 0, waiting: new Map() });
+    Object.assign(this, { port, savePort, status: 'searching', state: null, volume: null, id: 0, waiting: new Map() });
   }
 
   start() { this._watch(); this.timer = setInterval(() => this._watch(), 2000); }
@@ -89,6 +89,7 @@ class Bridge extends EventEmitter {
     ws.onclose = () => {
       this.ws = null;
       this.state = null;
+      this.volume = null;
       for (const p of this.waiting.values()) p.no(new Error('Spotify closed'));
       this.waiting.clear();
       if (this.closed) return;
@@ -121,7 +122,9 @@ class Bridge extends EventEmitter {
       this.waiting.delete(m.id);
       if (m.error) p?.no(new Error(m.error.message)); else p?.ok(m.result);
     } else if (m.method === 'Runtime.bindingCalled' && m.params.name === '__jamEmit') {
-      this.state = JSON.parse(m.params.payload);
+      const news = JSON.parse(m.params.payload);
+      if ('volume' in news) { this.volume = news.volume; this.emit('volume'); return; } // nobody else's business
+      this.state = news;
       this.emit('state', this.state);
     } else if (m.method === 'Page.loadEventFired') this._inject().catch(() => {});
   }
@@ -147,12 +150,14 @@ class Bridge extends EventEmitter {
   play(tracks, position, paused) { return this.call('play', { uris: tracks.map((t) => t.uri), position, paused }); }
   playList(tracks, index) { return this.call('play', { uris: tracks.map((t) => t.uri), index }); }
   playContext(uri, trackUri, uid) { return this.call('playContext', { uri, trackUri, uid }); }
+  playDj(uri) { return this.call('playDj', { uri }); }
   pause() { return this.call('pause'); }
   resume() { return this.call('resume'); }
   seek(ms) { return this.call('seek', { ms }); }
   // With a uri: straight to that song in the queue. With a uid too: to exactly that copy.
   next(uri, uid) { return this.call('next', { uri, uid }); }
   previous() { return this.call('previous'); }
+  setVolume(to) { return this.call('setVolume', { to }); }
   setSpeed(speed) { return this.call('setSpeed', { speed }); }
   addToQueue(uris) { return this.call('addToQueue', { uris }); }
   // replaceAll also drops what was left to play from the current playlist.
@@ -163,7 +168,7 @@ class Bridge extends EventEmitter {
   lyrics(uri) { return this.call('lyrics', { uri }); }
 }
 
-const EMPTY = () => ({ track: null, paused: true, position: 0, ts: Date.now(), upcoming: [], queued: [], ad: false, buffering: false, speed: 1 });
+const EMPTY = () => ({ track: null, paused: true, position: 0, ts: Date.now(), upcoming: [], queued: [], ad: false, voice: false, buffering: false, speed: 1 });
 
 function freePort() {
   return new Promise((ok, no) => {

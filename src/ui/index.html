@@ -39,7 +39,7 @@
       <div id="cover"><svg id="cap" viewBox="0 0 300 40" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="cap-ink" x1="0" y1="0" x2="0" y2="1"><stop offset=".3" stop-color="#fbfdff"/><stop offset="1" stop-color="#c3daf0"/></linearGradient></defs><path fill="url(#cap-ink)" d="M4 27C2 19 10 14 20 16 28 8 46 7 58 12 72 3 98 2 114 9 128 3 152 1 168 8 184 2 208 4 220 10 236 4 258 6 268 13 282 10 298 17 296 27 296 33 288 36 282 31 276 28 270 30 264 34 256 39 248 34 242 30 230 26 214 29 206 33 198 38 190 35 184 31 168 26 146 28 136 32 128 37 120 35 114 31 100 27 84 28 76 33 68 39 58 36 52 31 42 27 34 29 28 32 18 37 6 36 4 27z"/></svg></div>
       <div class="info">
         <h2 id="title">Nothing playing</h2>
-        <p id="artist">Play something in Spotify</p>
+        <p id="artist"></p>
       </div>
       <div class="time">
         <input id="bar" type="range" min="0" max="1000" value="0" aria-label="Position in song">
@@ -50,6 +50,10 @@
         <button id="prev" type="button" aria-label="Previous song"><svg viewBox="0 0 24 24"><path d="M5 5h2.6v14H5zM20 5.6v12.8a.8.8 0 0 1-1.25.66L9.5 12.66a.8.8 0 0 1 0-1.32l9.25-6.4A.8.8 0 0 1 20 5.6z"/></svg></button>
         <button id="toggle" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path/></svg></button>
         <button id="next" type="button" aria-label="Next song"><svg viewBox="0 0 24 24"><path d="M16.4 5H19v14h-2.6zM4 5.6v12.8a.8.8 0 0 0 1.25.66l9.25-6.4a.8.8 0 0 0 0-1.32l-9.25-6.4A.8.8 0 0 0 4 5.6z"/></svg></button>
+      </div>
+      <div class="loud">
+        <button id="mute" type="button" class="round" aria-label="Mute"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 9.2h3.6L12 5.1v13.8l-4.9-4.1H3.5z"/><path class="w1" d="M15 9.3a4 4 0 0 1 0 5.4"/><path class="w2" d="M17.7 6.7a7.7 7.7 0 0 1 0 10.6"/><path class="off" d="M15.5 9.7l4.6 4.6M20.1 9.7l-4.6 4.6"/></svg></button>
+        <input id="volume" type="range" min="0" max="100" value="0" aria-label="Your volume" title="Only changes what you hear (Ctrl+↑, Ctrl+↓)">
       </div>
     </section>
     <section id="lane" aria-label="How closely everyone is in step" hidden>

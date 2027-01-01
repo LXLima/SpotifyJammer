@@ -11,7 +11,7 @@ const { Library } = require('./library');
 const { Bridge } = require('./spotify/bridge');
 const { Updater, newer } = require('./updater');
 const { Lyrics } = require('./lyrics');
-const { cleanTracks, PLAYLIST, TRACK, REACTIONS, num, str } = require('./wire');
+const { cleanTracks, PLAYLIST, DJ, TRACK, REACTIONS, num, str } = require('./wire');
 
 // A second copy with its own identity, for trying both sides on one PC during development.
 const dev = !app.isPackaged;
@@ -101,9 +101,10 @@ function view() {
   return {
     me: { id: net.id, name: net.name, code: net.code, online: !!net.server?.address?.() },
     spotify: bridge.status,
+    volume: bridge.volume ?? null, // of this PC only: a friend can neither see nor change it
     now: s && (moving
-      ? { track: tl.track, paused: tl.paused, position: room.sync.expected(), ts: Date.now(), ad: false, upcoming: tl.upcoming }
-      : { track: s.track, paused: s.paused, position: s.position, ts: s.ts, ad: s.ad, upcoming: shared ? tl.upcoming : s.upcoming }),
+      ? { track: tl.track, paused: tl.paused, position: room.sync.expected(), ts: Date.now(), ad: false, voice: false, upcoming: tl.upcoming }
+      : { track: s.track, paused: s.paused, position: s.position, ts: s.ts, ad: s.ad, voice: !!s.voice, upcoming: shared ? tl.upcoming : s.upcoming }),
     ...net.list(),
     rtts: Object.fromEntries(Object.keys(net.friends).map((id) => [id, room.rtt(id)])),
     invites: [...room.invites.keys()],
@@ -161,8 +162,10 @@ const actions = {
   next: () => (active() ? room.sync.next() : bridge.next()),
   previous: () => (active() ? room.sync.previous() : bridge.previous()),
   seek: ({ ms }) => (active() ? room.sync.seek(num(ms, 0, 864e5)) : bridge.seek(num(ms, 0, 864e5))),
+  volume: ({ to }) => bridge.setVolume(num(to, 0, 1)),
   playlists: ({ owner }) => library.playlists(owner),
   tracks: ({ owner, uri }) => library.tracks(owner, uri),
+  search: ({ q }) => library.search(q),
   // Playing here counts as picking a song in Spotify, so in a session everyone hears it.
   play: ({ owner, uri, tracks, index }) => {
     const list = cleanTracks(tracks, 10000);
@@ -172,10 +175,12 @@ const actions = {
     const from = Math.max(0, i - 50);
     return bridge.playList(list.slice(from, from + 500), i - from);
   },
+  playDj: ({ uri }) => { if (!DJ.test(uri)) throw new Error('That is not a DJ'); return bridge.playDj(uri); },
   queue: async ({ uri, force }) => {
     if (!TRACK.test(uri)) throw new Error('That cannot be queued');
     const tl = active();
     const now = tl ? [tl.track, ...tl.upcoming] : [bridge.state?.track, ...(bridge.state?.upcoming || [])];
+    if (!now[0] && bridge.state && bridge.status === 'ready') { await bridge.playList([{ uri }], 0); return { playing: true }; } // nothing to wait for
     if (!force && now.some((t) => t?.uri === uri)) return { duplicate: true };
     await edit({ op: 'add', uris: [uri] });
     return { added: true };
@@ -220,6 +225,7 @@ async function start() {
   let asking = 0;
   net.on('change', () => { if (net.requests.size > asking) tell(`${[...net.requests.values()].pop().name} wants to be friends`, 'Click here to open SpotifyJammer and answer.'); asking = net.requests.size; });
   bridge.on('state', push);
+  bridge.on('volume', push);
   bridge.on('status', async (s) => {
     push();
     if (s === 'ready' && !store.get('name')) {

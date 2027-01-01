@@ -86,7 +86,7 @@ class Room extends EventEmitter {
     if (!room) return;
     this.leave();
     this.invites.delete(id);
-    Object.assign(this, { role: 'guest', host: id, id: room, problem: null, started: false, seq: 0, seqAt: 0, unheard: null });
+    Object.assign(this, { role: 'guest', host: id, id: room, problem: null, started: false, welcomed: Infinity, seq: 0, seqAt: 0, unheard: null });
     this._burst(id);
     this._sendJoin();
     this.emit('change');
@@ -282,6 +282,7 @@ class Room extends EventEmitter {
       }
       if (m.t === 'leave') { this.invited.delete(id); this._drop(id); }
     } else if (this.role === 'guest' && id === this.host) {
+      if (m.t === 'welcome') this.welcomed = Date.now();
       if (m.t === 'timeline') {
         const tl = cleanTimeline({ ...m, kind: m.kind === 'waiting' ? 'seek' : m.kind });
         if (tl && (!this.tl || tl.rev >= this.tl.rev)) { this.tl = tl; if (this.started) this._follow(tl); else this._maybeStart(id); this.emit('change'); }
@@ -302,13 +303,16 @@ class Room extends EventEmitter {
   }
 
   _maybeStart(id) {
-    if (this.role !== 'guest' || id !== this.host || this.started || !this.tl || !this._clock(id).ready) return;
+    if (this.role !== 'guest' || id !== this.host || this.started || !this._clock(id).ready) return;
+    // The timeline comes right behind the welcome. Without one the host has nothing on yet, and
+    // whoever plays something first begins.
+    if (!this.tl && !(Date.now() - this.welcomed > 300)) return;
     this.started = true;
     this.sync.start(this.tl);
     // Something pressed while the link was down still counts, if the song is still on.
     const late = this.unheard;
     this.unheard = null;
-    if (late?.base === this.tl.track.uri) this.sync.redo(late);
+    if (late && late.base === this.tl?.track.uri) this.sync.redo(late);
     this.emit('change');
   }
 
@@ -353,7 +357,7 @@ class Room extends EventEmitter {
     if (this.role === 'guest' && id === this.host) { // pick the session back up, wherever it is by now
       this.lost = false;
       clearTimeout(this.lostTimer);
-      this.tl = null; this.started = false; this.seq = 0; this.seqAt = 0;
+      this.tl = null; this.started = false; this.welcomed = Infinity; this.seq = 0; this.seqAt = 0;
       clearTimeout(this.heldTimer);
       this.sync.stop({ keep: true });
       this._sendJoin();

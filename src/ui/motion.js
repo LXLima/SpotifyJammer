@@ -3,6 +3,8 @@
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids.filter((k) => k !== null && k !== undefined)); return n; };
 const art = (node, url) => { node.style.backgroundImage = /^https:\/\/[^"'()\\]+$/.test(url || '') ? `url("${url}")` : ''; return node; };
+// The cover for a row: Spotify keeps every album cover in a small size too, which is far less work.
+const small = (url) => (devicePixelRatio > 1.4 ? url : (url || '').replace(/(\/image\/ab67616d0000)(1e02|b273)/, '$14851'));
 const NS = 'http://www.w3.org/2000/svg';
 function glyph(path) {
   const s = document.createElementNS(NS, 'svg'); const p = document.createElementNS(NS, 'path');

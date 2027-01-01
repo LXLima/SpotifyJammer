@@ -46,13 +46,15 @@ module.exports = function inject() {
     uri: t.uri, name: t.name || '', artists: (t.artists || []).map((a) => a.name).filter(Boolean).join(', ') || t.show?.name || '',
     album: t.album?.name || '', image: image(t.album?.images?.length ? t.album.images : t.images), duration: t.duration?.milliseconds || 0,
   };
-  const playable = (t) => /^spotify:(track|episode):/.test(t?.uri || '');
+  // Between songs Spotify's DJ talks, to its own listener only.
+  const voice = (t) => t?.metadata?.is_narration === 'true';
+  const playable = (t) => /^spotify:(track|episode):/.test(t?.uri || '') && !voice(t);
 
   const entry = (t, queued) => ({ ...track(t), uid: typeof t.uid === 'string' ? t.uid : '', queued });
 
   const snap = () => {
     const s = player.getState();
-    if (!s?.item) return { track: null, paused: true, position: 0, ts: Date.now(), upcoming: [], queued: [], ad: false, buffering: false };
+    if (!s?.item) return { track: null, paused: true, position: 0, ts: Date.now(), upcoming: [], queued: [], ad: false, voice: false, buffering: false };
     const q = player.getQueue() || {};
     const ts = Date.now();
     const paused = !!s.isPaused;
@@ -62,7 +64,8 @@ module.exports = function inject() {
       position: s.positionAsOfTimestamp + (paused || s.isBuffering ? 0 : (ts - s.timestamp) * (s.speed || 1)),
       upcoming: [...queued.map((t) => entry(t, true)), ...(q.nextUp || []).filter(playable).map((t) => entry(t, false))].slice(0, 30),
       queued: queued.map((t) => t.uri),
-      ad: s.item.type === 'ad' || s.item.uri.startsWith('spotify:ad:'),
+      ad: s.item.type === 'ad' || s.item.uri.startsWith('spotify:ad:') || voice(s.item), // nothing a friend could hear
+      voice: voice(s.item),
       buffering: !!s.isBuffering,
       speed: Number(s.speed) || 1,
     };
@@ -73,6 +76,13 @@ module.exports = function inject() {
   let settled = null;
   const onQueue = () => { push(); settled?.(); };
   events.addListener('queue_update', onQueue);
+
+  // How loud this PC plays. Told apart from everything a friend gets to hear about.
+  let sound = null;
+  try { sound = api('PlaybackAPI'); } catch { /* then there is no slider */ }
+  const onVolume = (e) => { const volume = e?.data?.volume; window.__jamEmit?.(JSON.stringify({ volume: volume >= 0 ? volume : null })); };
+  const sounds = typeof sound?.setVolume === 'function' ? sound.getEvents?.() : null;
+  sounds?.addListener('volume', onVolume);
 
   const origin = { featureIdentifier: 'spotifyjammer', referrerIdentifier: 'spotifyjammer' };
   const flat = (items) => (items || []).flatMap((i) => (i.type === 'folder' ? flat(i.items) : [i]));
@@ -108,6 +118,13 @@ module.exports = function inject() {
     return mine;
   };
 
+  // ---- search ----
+  // Spotify's search is a stored question, known by a number that can change with every version.
+  // The page that is installed knows the right one.
+  let question;
+  const ask = () => (question ||= fetch('/xpui-routes-search.js').then((r) => (r.ok ? r.text() : '')).catch(() => '')
+    .then((page) => /"searchTracks","query","([0-9a-f]{64})"/.exec(page)?.[1] || 'b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751'));
+
   // ---- lyrics ----
   // The address needs a cover image, which only decides the page colours we do not use.
   const cover = (uri) => {
@@ -127,6 +144,19 @@ module.exports = function inject() {
       { uri: uris[index], pages: [{ items: entries(uris) }] }, origin,
       { skipTo: { index }, seekTo: Math.max(0, Math.round(position)), paused, shuffle: false, repeat: 0 }),
     playContext: ({ uri, trackUri, uid: trackUid }) => player.play({ uri }, origin, trackUri ? { skipTo: { uri: trackUri, uid: trackUid || undefined } } : {}),
+    // Like the DJ card in Spotify: the address says where its songs come from.
+    playDj: async ({ uri }) => {
+      let url;
+      try { url = (await api('PlaylistAPI').getMetadata(uri))?.formatListData?.attributes?.lexicon_context_url; } catch { /* reported below */ }
+      if (!url) throw new Error('Your Spotify does not offer the DJ right now.');
+      await player.play({ uri, url }, origin, {});
+      for (let i = 0; i < 40; i++) {
+        const s = player.getState();
+        if (s?.context?.uri === uri && s.item && !s.isPaused) return;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      throw new Error('Spotify could not start the DJ. Try it in Spotify itself.');
+    },
     pause: () => player.pause(),
     resume: () => player.resume(),
     seek: ({ ms }) => player.seekTo(Math.max(0, Math.round(ms))),
@@ -146,6 +176,7 @@ module.exports = function inject() {
       return at > 0 ? player.skipToNext({ uri, uid: list[at].uid }) : player.skipToNext();
     },
     previous: () => player.skipToPrevious(),
+    setVolume: ({ to }) => { need(sound, 'setVolume'); return sound.setVolume(Math.min(1, Math.max(0, to))); },
     setSpeed: ({ speed }) => { need(player, 'setSpeed'); return player.setSpeed(speed); }, // podcasts only
     addToQueue: ({ uris }) => edit(() => player.addToQueue(items(uris))),
     setQueue: ({ uris, replaceAll }) => edit(async () => {
@@ -178,6 +209,24 @@ module.exports = function inject() {
       const anchor = queued.length ? queued[queued.length - 1] : all[0];
       return anchor.uid ? player.reorderQueue([exact(item)], { [queued.length ? 'after' : 'before']: exact(anchor) }) : null;
     }),
+    search: async ({ q, limit }) => {
+      let run;
+      try { run = api('GraphQLLoader'); } catch { /* reported below */ }
+      if (typeof run !== 'function') throw new Error('This version of Spotify cannot be searched from here.');
+      let found;
+      try {
+        found = (await run({ name: 'searchTracks', operation: 'query', sha256Hash: await ask(), value: null }, {
+          searchTerm: q, offset: 0, limit, numberOfTopResults: limit, includeAudiobooks: false, includePreReleases: false,
+          includeAlbumPreReleases: false, includeAuthors: false, includeEpisodeContentRatingsV2: false }))?.data?.searchV2?.tracksV2?.items;
+      } catch { /* reported below */ }
+      // Music videos are left out: not everyone can play them, and the song itself is in the list too.
+      if (!Array.isArray(found)) { question = null; throw new Error('Spotify could not search right now.'); }
+      return found.map((x) => x?.item?.data).filter((t) => t?.uri && t.playability?.playable !== false && t.trackMediaType !== 'VIDEO').map((t) => {
+        const covers = t.albumOfTrack?.coverArt?.sources || [];
+        return { uri: t.uri, name: t.name || '', artists: (t.artists?.items || []).map((a) => a?.profile?.name).filter(Boolean).join(', '),
+          album: t.albumOfTrack?.name || '', image: (covers.find((c) => c?.width === 300) || covers[0])?.url || '', duration: t.duration?.totalMilliseconds || 0 };
+      });
+    },
     lyrics: async ({ uri }) => {
       const id = /^spotify:track:([A-Za-z0-9]{22})$/.exec(uri || '')?.[1];
       if (!id) return null;
@@ -226,8 +275,9 @@ module.exports = function inject() {
   };
   window.__jam = {
     call: async (name, args) => (await calls[name](args || {})) ?? null,
-    dispose() { events.removeListener?.('update', push); events.removeListener?.('queue_update', onQueue); },
+    dispose() { events.removeListener?.('update', push); events.removeListener?.('queue_update', onQueue); sounds?.removeListener?.('volume', onVolume); },
   };
   push();
+  if (sounds) Promise.resolve(sound.getVolume?.()).then((volume) => onVolume({ data: { volume } })).catch(() => {});
   return 'ready';
 };
