@@ -92,8 +92,4 @@ function cleanPlaylist(p) {
   return { uri: p.uri, name: str(p.name), owner: str(p.owner), image: is(IMAGE, p.image) ? p.image : '', count: num(p.count, 0, 1e6), ...(DJ.test(p.uri) && { dj: true }) };
 }
 
-// What people can send each other during a song. Anything else a peer sends is not shown.
-const REACTIONS = { '❤️': 'Love', '🔥': 'Fire', '😂': 'Laughing', '🤯': 'Mind blown', '😭': 'Crying', '🙌': 'Hands up' };
-const isReaction = (e) => typeof e === 'string' && Object.hasOwn(REACTIONS, e);
-
-module.exports = { REACTIONS, isReaction, encode, Decoder, TRACK, PLAYLIST, DJ, IMAGE, is, str, num, cleanTrack, cleanTracks, cleanIntent, cleanTimeline, cleanPlaylist, cleanUris, cleanQueueEdit };
+module.exports = { encode, Decoder, TRACK, PLAYLIST, DJ, IMAGE, is, str, num, cleanTrack, cleanTracks, cleanIntent, cleanTimeline, cleanPlaylist, cleanUris, cleanQueueEdit };

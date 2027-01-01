@@ -180,67 +180,6 @@ function slip(row, box, played) {
   move(copy, [{ opacity: 0, translate: played ? '-70px 0' : '50px 0', scale: played ? 1 : 0.96 }], 320, { easing: 'ease-out', fill: 'forwards' }).onfinish = () => copy.remove();
 }
 
-// ---- reactions ----
-// One leaps from the face of whoever sent it and floats up past the cover. Letting the browser
-// animate them would redraw the window at the full speed of the screen, so they are moved here,
-// sixty times a second, and only while there are any.
-const any = (from, to) => from + Math.random() * (to - from);
-const soft = (p) => 1 - (1 - p) ** 3;
-const flights = new Set();
-let flying = false;
-function launch(e, x, y, size, ms, path) {
-  if (flights.size > 40) return;
-  const node = el('i', { textContent: e });
-  node.style.cssText = `left:${x}px;top:${y}px;font-size:${size}px;opacity:0`;
-  $('air').append(node);
-  take(ms, (p) => {
-    const { x: dx = 0, y: dy = 0, turn = 0, scale = 1, show = 1 } = path(p);
-    node.style.transform = `translate(calc(${dx.toFixed(1)}px - 50%),calc(${dy.toFixed(1)}px - 50%)) rotate(${turn.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
-    node.style.opacity = show.toFixed(2);
-  }, () => node.remove());
-}
-function take(ms, step, end) {
-  flights.add({ ms, step, end, from: performance.now() });
-  if (!flying) { flying = true; requestAnimationFrame(fly); }
-}
-function fly() {
-  const now = performance.now();
-  for (const f of flights) {
-    const p = (now - f.from) / f.ms;
-    if (p >= 1) { flights.delete(f); f.end(); } else f.step(p);
-  }
-  flying = flights.size > 0;
-  if (flying) setTimeout(() => requestAnimationFrame(fly), 12);
-}
-// Springs out, a little too far, and settles.
-const pop = (p) => (p >= 1 ? 1 : 1 - Math.cos(p * 7.5) * Math.exp(-p * 5));
-let latest = null; // for when the other side answers with the same one
-function react(e, from, mine) {
-  if (document.hidden || !from) return;
-  const face = from.getBoundingClientRect(); const box = $('now').getBoundingClientRect();
-  const x = face.left + face.width / 2; const y = face.top + face.height / 2;
-  const still = calm.matches;
-  const rise = still ? 60 : Math.max(130, y - box.top - any(0, 90));
-  const aside = still ? 0 : (box.left + box.width / 2 - x) * any(0.2, 0.8); const sway = still ? 0 : any(9, 20) * (Math.random() < 0.5 ? -1 : 1);
-  launch(e, x, y, 42, still ? 1400 : any(1700, 2100), (p) => ({
-    x: aside * p + sway * Math.sin(p * 7), y: still ? -rise : -rise * soft(p), turn: sway * Math.cos(p * 7) * (1 - p),
-    scale: still ? 1 : pop(p * 5), show: Math.min(1, p * 14, (1 - p) * 3.4) }));
-  if (!still) take(420, (p) => { from.style.scale = 1 + 0.16 * Math.sin(p * Math.PI); }, () => { from.style.scale = ''; });
-  const now = performance.now();
-  if (latest?.e === e && latest.mine !== mine && now - latest.at < 1600) { latest = null; cheer(e); } else latest = { e, mine, at: now };
-}
-// Both of you, at the same moment.
-function cheer(e) {
-  if (calm.matches) return;
-  const box = $('cover').getBoundingClientRect();
-  const x = box.left + box.width / 2; const y = box.top + box.height / 2;
-  launch(e, x, y, 92, 1100, (p) => ({ scale: pop(p * 3), show: Math.min(1, p * 9, (1 - p) * 3) }));
-  for (let i = 0; i < 10; i++) {
-    const turn = (i / 10) * 6.283 + any(-0.2, 0.2); const far = any(90, 150);
-    launch(e, x, y, 24, any(800, 1050), (p) => ({ x: Math.cos(turn) * far * soft(p), y: Math.sin(turn) * far * soft(p), scale: Math.min(1, 0.3 + p * 3), show: Math.min(1, p * 8, (1 - p) * 2.2) }));
-  }
-}
-
 // ---- the cord ----
 // One strand for each person, strung between the faces. All strands have the same shape, shifted
 // by how far ahead or behind that person hears the song: in step they lie on top of each other.

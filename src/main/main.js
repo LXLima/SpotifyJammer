@@ -9,9 +9,9 @@ const { Network } = require('./network');
 const { Room } = require('./room');
 const { Library } = require('./library');
 const { Bridge } = require('./spotify/bridge');
-const { Updater, newer } = require('./updater');
+const { Updater } = require('./updater');
 const { Lyrics } = require('./lyrics');
-const { cleanTracks, PLAYLIST, DJ, TRACK, REACTIONS, num, str } = require('./wire');
+const { cleanTracks, PLAYLIST, DJ, TRACK, num, str } = require('./wire');
 
 // A second copy with its own identity, for trying both sides on one PC during development.
 const dev = !app.isPackaged;
@@ -28,7 +28,6 @@ process.on('uncaughtException', (e) => {
 });
 
 let win, store, net, room, bridge, library, updater, lyrics, note = null;
-const versions = {}; // friend -> version of their app
 
 // ---- in the background ----
 // Closing the window only puts it away. The app and its session go on, as an icon by the clock.
@@ -111,9 +110,8 @@ function view() {
     room: room.role && {
       role: room.role, host: room.host, lost: !!room.lost, away: room.lostFriends().map((id) => ({ id, name: net.friends[id]?.name || 'Friend' })), dj: tl?.dj || null, waiting: tl?.waiting || [], last: tl && { rev: tl.rev, by: tl.by, kind: tl.kind }, drift: room.sync.drift,
       invited: [...(room.invited || [])].filter((id) => !room.members.has(id)),
-      members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift, ready: m.ready !== false, reacts: dev || newer(versions[id], '0.4.2') })),
+      members: [...room.members].filter(([id]) => id !== net.id).map(([id, m]) => ({ id, name: m.name || net.friends[id]?.name || 'Friend', drift: m.drift, ready: m.ready !== false })),
     },
-    reactions: REACTIONS,
     problem: room.problem || note,
     settings: { trim: store.get('trim'), shareLibrary: store.get('shareLibrary'), autoJoin: store.get('autoJoin'), rejoin: store.get('rejoin'), background: store.get('background'), winter: store.get('winter'), lyrics: store.get('lyrics') },
     queue: queueState(),
@@ -188,7 +186,6 @@ const actions = {
   queueRemove: (x) => { const e = entry(x); if (e) return edit({ op: 'remove', ...e }); },
   queueMove: (x) => { const e = entry(x); if (e) return edit({ op: 'move', ...e, before: entry(x.before) }); },
   lyrics: ({ uri }) => lyrics.get(uri),
-  react: ({ e }) => { room.react(e); },
   dismissProblem: () => { room.problem = null; note = null; },
   postponeUpdate: () => updater?.postpone(),
   installUpdate: () => updater?.installNow(),
@@ -220,8 +217,6 @@ async function start() {
   net.on('dial-failed', push);
   room.on('change', () => { updater?.installIfFree(); push(); });
   room.on('invite', (id) => { if (store.get('autoJoin') && !room.role) room.join(id); else tell(`${net.friends[id]?.name || 'A friend'} wants to listen together`, 'Click here to open SpotifyJammer and join.'); });
-  room.on('reaction', (e, by) => { if (!away) win?.webContents.send('reaction', { e, by }); });
-  net.on('friend-version', (id, version) => { versions[id] = version; });
   let asking = 0;
   net.on('change', () => { if (net.requests.size > asking) tell(`${[...net.requests.values()].pop().name} wants to be friends`, 'Click here to open SpotifyJammer and answer.'); asking = net.requests.size; });
   bridge.on('state', push);

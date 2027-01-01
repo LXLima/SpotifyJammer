@@ -271,46 +271,6 @@ function previous() {
   act('previous').catch(giveUp);
 }
 
-// ---- reactions: six beads on the cord, or the keys 1 to 6 ----
-let reachable = false; // someone is there to see them
-let reacted = 0;
-let offered;
-const others = () => (v?.room ? [...v.room.members, ...v.room.away] : []);
-function beads() {
-  const on = !!v.room && v.room.members.length > 0 && !v.room.lost;
-  draw('beads', Object.keys(v.reactions), $('beads'), () => Object.entries(v.reactions).map(([e, name], i) => {
-    const b = btn(e, () => { move(b, [{ scale: 0.7 }, { scale: 1 }], 380); send(e); });
-    b.title = `${name} (${i + 1})`; b.setAttribute('aria-label', name); b.style.setProperty('--i', i);
-    return b;
-  }));
-  $('beads').inert = !on;
-  $('lane').classList.toggle('reachable', on);
-  if (on && !reachable) offer(7000);
-  reachable = on;
-}
-// Bring the beads out for a moment, so that they are found, and at hand for an answer.
-function offer(ms) {
-  $('lane').classList.add('offer');
-  clearTimeout(offered);
-  offered = setTimeout(() => $('lane').classList.remove('offer'), ms);
-}
-let toldOld = '';
-function send(e) {
-  if (!reachable || performance.now() - reacted < 110) return;
-  reacted = performance.now();
-  react(e, $('here'), true); // right away: nothing to wait for
-  tap('react', { e });
-  const old = v.room.members.find((m) => !m.reacts);
-  if (old && toldOld !== old.id) { toldOld = old.id; toast(`${old.name} needs a newer SpotifyJammer to see reactions. It updates by itself after this session.`); }
-}
-window.jam.onReaction(({ e, by }) => {
-  const i = others().findIndex((m) => m.id === by);
-  if (i < 0) return;
-  react(e, $('there').children[i], false);
-  offer(4000);
-  say(`${others()[i].name}: ${v.reactions[e]}`);
-});
-
 function tabs() {
   const owners = v.friends.filter((f) => f.online);
   if (!['next', 'search', 'lyrics', 'me'].includes(tab) && !owners.some((f) => f.id === tab)) { tab = 'next'; open = null; }
@@ -997,7 +957,7 @@ function reconnected() {
   else if (tab === 'me' && !open) load(tab);
 }
 
-function render() { if (!v) return; winter(Date.now() < WINTER_ENDS && v.settings.winter !== false); reconnected(); version(); people(); notice(); now(); volume(); lane(); beads(); tabs(); pane(); }
+function render() { if (!v) return; winter(Date.now() < WINTER_ENDS && v.settings.winter !== false); reconnected(); version(); people(); notice(); now(); volume(); lane(); tabs(); pane(); }
 
 // Where the song is right now. After a jump, trust the jump until the player reports it.
 let jump = null;
@@ -1065,11 +1025,6 @@ document.addEventListener('keydown', (e) => {
   if (!v || !e.ctrlKey || e.altKey || e.shiftKey || !['ArrowUp', 'ArrowDown'].includes(e.key) || $('settings').open) return;
   e.preventDefault();
   setVolume(loudness() + (e.key === 'ArrowUp' ? 5 : -5));
-});
-document.addEventListener('keydown', (e) => {
-  if (!v || e.ctrlKey || e.altKey || e.metaKey || !/^[1-9]$/.test(e.key) || e.target.closest('input:not([type=range]),dialog')) return;
-  const one = Object.keys(v.reactions)[e.key - 1];
-  if (one) send(one);
 });
 
 window.jam.onView(update);

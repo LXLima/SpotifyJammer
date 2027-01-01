@@ -336,6 +336,22 @@ describe('getting together', { concurrency: true }, () => {
   });
 });
 
+test('what a friend on another version sends that we do not know disturbs nothing', async (t) => {
+  const j = await jam(t);
+  const problems = [];
+  for (const r of [j.A, j.B]) r.sync.on('problem', (p) => p && problems.push(p));
+  const { turn } = j.A.tl; const did = () => [j.pa, j.pb].map((p) => p.log.filter((c) => c !== 'seek').length).join();
+  const before = did();
+  // 0.4.3 and 0.4.4 could send each other emoji.
+  for (let i = 0; i < 30; i++) { j.net.b.send(j.net.a.id, { t: 'react', e: '\u{1F525}' }); j.net.a.send(j.net.b.id, { t: 'react', e: '\u{1F525}', by: j.net.a.id }); }
+  j.net.b.send(j.net.a.id, { t: 'not thought of yet', x: [null] });
+  await wait(700);
+  close(j, 70, 'still in step');
+  assert.deepEqual([j.A.tl.turn, j.A.tl.paused, did(), problems], [turn, false, before, []]);
+  await j.pb.pause(); await wait(300);
+  assert.equal(j.pa.paused, true, 'and the buttons still work');
+});
+
 test('messages in pieces are cheap to put together, and have a limit', () => {
   const got = [];
   let limit = 1000;
