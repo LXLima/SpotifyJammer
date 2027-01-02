@@ -17,12 +17,14 @@ or seek on either side and it happens on both, usually within a few hundredths o
 - **Stays in step.** The line between the two faces is live: one strand each, lying on top of each other when you hear the same moment, and drifting apart when you don't.
 - **Works from both sides.** Use the buttons in Spotify or the ones in this app. Whoever picks a song or playlist leads, and the other hears that queue. Each of you has your own volume: nobody can turn the other one up.
 - **One queue for both.** Add, drag, reorder and remove songs together. The same song twice is told apart, and adding a repeat asks first.
-- **Search.** Press **Ctrl+F**, type a song, press **Enter**, and it is in the queue. Works just as well when you listen alone.
+- **Search.** The box is always at the top. Type a song, press **Enter**, and it is in the queue. **Ctrl+F** takes you there, **Esc** takes you back. Works just as well when you listen alone.
 - **Your friend's playlists.** Browse them, play from them, and copy one to your own Spotify.
 - **Lyrics** that follow the song. Click a line to jump to it.
 - **Survives bad internet.** If the connection drops, the music carries on for both of you and the session picks itself up when it returns. Nobody has to press Join again.
 - **Runs in the background.** Close the window and the session carries on. The app waits by the clock and tells you when a friend wants to listen together.
 - **Keeps itself up to date.**
+
+![Searching for a song](docs/search.png)
 
 ![Lyrics following the song](docs/lyrics.png)
 

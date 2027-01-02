@@ -273,12 +273,13 @@ function previous() {
 
 function tabs() {
   const owners = v.friends.filter((f) => f.online);
-  if (!['next', 'search', 'lyrics', 'me'].includes(tab) && !owners.some((f) => f.id === tab)) { tab = 'next'; open = null; }
-  draw('tabs', [owners.map((f) => [f.id, f.name]), tab], $('tabs'), () =>
-    [['next', 'Up next'], ['search', 'Search'], ['lyrics', 'Lyrics'], ['me', 'My playlists'], ...owners.map((f) => [f.id, `${f.name}'s playlists`])].map(([id, name]) => {
+  if (!['next', 'lyrics', 'me'].includes(tab) && !owners.some((f) => f.id === tab)) { tab = 'next'; open = null; }
+  const at = searching() ? null : tab; // what you search for is not on any of these pages
+  draw('tabs', [owners.map((f) => [f.id, f.name]), at], $('tabs'), () =>
+    [['next', 'Up next'], ['lyrics', 'Lyrics'], ['me', 'My playlists'], ...owners.map((f) => [f.id, `${f.name}'s playlists`])].map(([id, name]) => {
       const b = btn(name, () => show(id));
-      b.classList.toggle('on', id === tab);
-      if (id === tab) b.setAttribute('aria-current', 'page');
+      b.classList.toggle('on', id === at);
+      if (id === at) b.setAttribute('aria-current', 'page');
       return b;
     }));
   ink();
@@ -287,6 +288,8 @@ function tabs() {
 let inked = '';
 function ink() {
   const b = $('tabs').querySelector('.on');
+  $('tabs').classList.toggle('none', !b);
+  if (!b) return;
   const at = `${b.offsetLeft} ${b.offsetWidth}`;
   if (at === inked) return;
   inked = at;
@@ -299,14 +302,14 @@ new ResizeObserver(() => { if (v) ink(); }).observe($('tabs'));
 let from = 0; // the side the next page comes in from
 function show(id) {
   const all = [...$('tabs').children]; const old = all.findIndex((b) => b.classList.contains('on'));
+  if (typed) { typed = $('find-song').value = ''; found = null; clearTimeout(findTimer); }
   tab = id; open = null; drawn.pane = null; filter = '';
   if (id === 'lyrics') askAgain();
   tabs();
-  from = Math.sign([...$('tabs').children].findIndex((b) => b.classList.contains('on')) - old) * 26;
+  from = old < 0 ? 0 : Math.sign([...$('tabs').children].findIndex((b) => b.classList.contains('on')) - old) * 26;
   render();
   $('pane').scrollTop = 0;
   if (id === 'lyrics') follow(false);
-  else if (id === 'search') $('find-song').select();
   else if (id !== 'next') load(id);
 }
 
@@ -393,12 +396,12 @@ function step(row, e) {
   if (e.altKey || e.ctrlKey || !['ArrowUp', 'ArrowDown'].includes(e.key)) return false;
   const rows = [...$('pane').querySelectorAll('.row')];
   const to = rows.indexOf(row) + (e.key === 'ArrowUp' ? -1 : 1);
-  if (to < 0) $('find-song')?.focus(); else rows[to]?.focus();
+  if (to < 0) { if (searching()) $('find-song').focus(); } else rows[to]?.focus();
   e.preventDefault();
   return true;
 }
 const finder = (id, label, value, set) => {
-  const n = el('input', { id, placeholder: label, value });
+  const n = el('input', { id, className: 'sift', placeholder: label, value });
   n.setAttribute('aria-label', label);
   n.oninput = () => { set(n.value); const at = n.selectionStart; render(); const now = $(id); now.focus(); now.setSelectionRange(at, at); };
   return n;
@@ -435,9 +438,12 @@ function djRow(p) {
 }
 
 // ---- search ----
+// The box is always there. As long as something is typed in it, what it finds covers the page below.
 let typed = '';
 let found = null; // { q, loading?, error?, tracks?, of: what those tracks answer }
 let findTimer;
+let under = 0; // how far the page below was scrolled
+const searching = () => typed.trim() !== '';
 const answers = new Map(); // so that taking back a letter costs nothing
 const asked = new Map(); // on their way
 async function answer(q) {
@@ -449,11 +455,15 @@ async function answer(q) {
   return r;
 }
 function find(text, pause = 200) {
+  const was = searching();
   typed = text;
   clearTimeout(findTimer);
   const q = text.trim().toLowerCase();
+  if (!q) { found = null; if (was) { render(); $('pane').scrollTop = under; } return; }
+  if (!was) under = $('pane').scrollTop;
   if (found?.q === q && !found.error) return;
-  if (!q || answers.has(q)) { found = q ? { q, of: q, tracks: answers.get(q) } : null; render(); $('pane').scrollTop = 0; return; }
+  if (answers.has(q)) { found = { q, of: q, tracks: answers.get(q) }; render(); $('pane').scrollTop = 0; return; }
+  if (!was) { render(); $('pane').scrollTop = 0; }
   findTimer = setTimeout(async () => {
     const mine = found = { q, loading: true, tracks: found?.tracks, of: found?.of };
     render();
@@ -474,30 +484,28 @@ async function queueFirst(box) {
   if (t) enqueue(t, box);
 }
 function searchPane(node) {
-  draw('pane', ['search'], node, () => {
-    drawn.found = null;
-    const box = el('input', { id: 'find-song', placeholder: 'Search for a song', value: typed, autocomplete: 'off', spellcheck: false, maxLength: 200 });
-    box.setAttribute('aria-label', 'Search for a song');
-    box.oninput = () => find(box.value);
-    box.onkeydown = (e) => {
-      if (e.key === 'Enter') { if (!e.repeat) queueFirst(box); } else if (e.ctrlKey) return;
-      else if (e.key === 'ArrowDown') { e.preventDefault(); $('found').querySelector('.row[tabindex]')?.focus(); }
-      else if (e.key === 'Escape' && box.value) { box.value = ''; find(''); }
-    };
-    return [el('div', { className: 'bar' }, box), el('div', { id: 'found' })];
-  });
+  draw('pane', ['search'], node, () => { drawn.found = null; return [el('div', { id: 'found' })]; });
   const f = found; const ready = v.spotify === 'ready';
   $('found').classList.toggle('stale', !!(f?.loading && f.tracks));
-  draw('found', [ready, f?.of, f?.error, !!f?.tracks, !!f?.loading && !f.tracks], $('found'), () => {
+  draw('found', [ready, f?.of, f?.error, !!f?.tracks], $('found'), () => {
     if (!ready && !f?.tracks) return [blank('Waiting for Spotify', 'You can search once Spotify is connected.')];
-    if (!f) return [blank('Find any song', 'Type a song and press Enter to queue the first one found. In a session it is in the queue for everyone.')];
-    if (f.error) return [blank('Could not search', f.error, btn('Try again', () => find(typed, 0)))];
-    if (!f.tracks) return [rowBones('Searching')];
+    if (f?.error) return [blank('Could not search', f.error, btn('Try again', () => find(typed, 0)))];
+    if (!f?.tracks) return [rowBones('Searching')];
     if (!f.tracks.length) return [blank('Nothing found', 'Try fewer words, or only the artist.')];
     enter($('found'), '.row');
     return f.tracks.map((t, i) => trackRow(t, i, () => playFound(t)));
   });
 }
+function toSearch() { $('find-song').select(); }
+function endSearch() { $('find-song').value = ''; find(''); $('find-song').focus(); }
+$('find-song').oninput = (e) => find(e.target.value);
+$('find-song').onkeydown = (e) => {
+  if (e.key === 'Enter') { if (!e.repeat) queueFirst(e.target); } else if (e.ctrlKey) return;
+  else if (e.key === 'ArrowDown' && searching()) { e.preventDefault(); $('found').querySelector('.row[tabindex]')?.focus(); }
+  else if (e.key === 'Escape') { if (e.target.value) endSearch(); else e.target.blur(); }
+};
+$('find-clear').onclick = endSearch;
+$('pane').addEventListener('keydown', (e) => { if (e.key === 'Escape' && searching()) endSearch(); });
 // Plays right away, and what was up next still follows.
 function playFound(t) {
   back = 0;
@@ -653,7 +661,7 @@ function queuePane(node) {
       const list = el('div', { id }); list.setAttribute('role', 'list'); list.setAttribute('aria-label', name);
       return el('section', {}, el('h3', { textContent: name }), list);
     }), el('div', { id: 'drop', hidden: true })),
-    el('div', { id: 'q-none', className: 'blank' }, el('strong', { textContent: 'Nothing up next' }), el('p'), el('div', {}, btn('Search for a song', () => show('search'), 'go'), btn('Browse my playlists', () => show('me'))))]);
+    el('div', { id: 'q-none', className: 'blank' }, el('strong', { textContent: 'Nothing up next' }), el('p'), el('div', {}, btn('Search for a song', toSearch, 'go'), btn('Browse my playlists', () => show('me'))))]);
   const editable = !!v.queue?.editable;
   if (drag && !editable) { endDrag(false); return; }
   if (drag) return; // the list holds still under the pointer; the drop uses the latest one
@@ -862,17 +870,17 @@ let place = '';
 function pane() {
   fillPane($('pane'));
   mark();
-  const l = tab === 'lyrics' ? `${v.now?.track?.uri} ${!!$('lines')}` : open ? `${open.p.uri} ${!!open.loading}` : ['next', 'search'].includes(tab) ? '' : !lists[tab]?.items;
+  const l = tab === 'lyrics' ? `${v.now?.track?.uri} ${!!$('lines')}` : open ? `${open.p.uri} ${!!open.loading}` : tab === 'next' ? '' : !lists[tab]?.items;
   const old = place;
-  place = `${tab} ${l}`;
+  place = searching() ? 'search' : `${tab} ${l}`;
   if (place === old) return;
   enter($('pane'), '#queue h3, .row, .line, .blank, .bar, .bone, #words', from);
   from = 0;
 }
 function fillPane(node) {
+  if (searching()) { searchPane(node); return; }
   if (tab === 'next') { queuePane(node); return; }
   if (tab === 'lyrics') { lyricsPane(node); return; }
-  if (tab === 'search') { searchPane(node); return; }
   if (open) {
     const { p, owner } = open;
     const key = `${owner}|${p.uri}`;
@@ -894,7 +902,7 @@ function fillPane(node) {
         b.disabled = copying.has(key);
         head.append(b);
       }
-      head.append(finder('filter', 'Find in playlist', open.filter, (x) => { open.filter = x; }));
+      head.append(finder('filter', 'Filter songs', open.filter, (x) => { open.filter = x; }));
       const q = open.filter.toLowerCase();
       const hits = open.tracks.map((t, i) => [t, i]).filter(([t]) => !q || `${t.name} ${t.artists} ${t.album}`.toLowerCase().includes(q));
       const rows = growing(hits.length, (k) => { const [t, i] = hits[k]; return trackRow(t, i, () => play(i)); });
@@ -913,7 +921,7 @@ function fillPane(node) {
     const owner = tab;
     const q = filter.toLowerCase();
     const hits = l.items.filter((p) => !q || `${p.name} ${p.owner}`.toLowerCase().includes(q));
-    const head = el('div', { className: 'bar' }, finder('find-list', 'Find a playlist', filter, (x) => { filter = x; }));
+    const head = el('div', { className: 'bar' }, finder('find-list', 'Filter playlists', filter, (x) => { filter = x; }));
     return [head, hits.length ? '' : el('p', { className: 'empty', textContent: 'No playlists match.' }), ...growing(hits.length, (k) => {
       const p = hits[k];
       if (p.dj) return djRow(p);
@@ -1015,11 +1023,10 @@ $('open-settings').onclick = () => {
 $('s-trim').oninput = () => { $('s-trim-out').textContent = `${$('s-trim').value} ms`; tap('settings', { trim: Number($('s-trim').value) }); };
 $('settings').onclose = () => tap('settings', { name: $('s-name').value, shareLibrary: $('s-share').checked, autoJoin: $('s-auto').checked, rejoin: $('s-rejoin').checked, background: $('s-background').checked, winter: $('s-winter').checked, lyrics: $('s-lyrics').checked });
 document.addEventListener('keydown', (e) => { if (e.code === 'Space' && !e.target.closest('input:not([type=range]),button,dialog')) { e.preventDefault(); tap('toggle'); } });
-document.addEventListener('keydown', (e) => { // looks in the open playlist, or else in all of Spotify
+document.addEventListener('keydown', (e) => {
   if (!v || !e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f' || $('settings').open) return;
   e.preventDefault();
-  if (!$('filter') && !$('find-list') && tab !== 'search') show('search');
-  ($('filter') || $('find-list') || $('find-song'))?.select();
+  toSearch();
 });
 document.addEventListener('keydown', (e) => {
   if (!v || !e.ctrlKey || e.altKey || e.shiftKey || !['ArrowUp', 'ArrowDown'].includes(e.key) || $('settings').open) return;

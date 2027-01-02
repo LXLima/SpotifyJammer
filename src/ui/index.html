@@ -62,6 +62,12 @@
     </section>
   </div>
   <div id="side">
+    <div id="search" role="search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.3 15.3 20 20"/></svg>
+      <input id="find-song" placeholder="Search for a song" aria-label="Search for a song" autocomplete="off" spellcheck="false" maxlength="200">
+      <kbd aria-hidden="true">Ctrl F</kbd>
+      <button id="find-clear" type="button" class="round" aria-label="Clear the search" title="Clear (Esc)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6l5.6-5.6L5 6.4z"/></svg></button>
+    </div>
     <nav id="tabs" aria-label="Views"></nav>
     <section id="pane"></section>
   </div>

@@ -138,7 +138,8 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   }
   step('whoever does not lead can change the queue just as well');
   // Search: typing finds songs, and one click puts one in the queue for both.
-  await b.click('Search');
+  const ctrlF = (x) => x.js("document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true,bubbles:true,cancelable:true}))");
+  await ctrlF(b);
   const type = (x, id, text) => x.js(`(()=>{const n=document.getElementById('${id}');n.value=${JSON.stringify(text)};n.dispatchEvent(new Event('input',{bubbles:true}))})()`);
   const rows = (x) => x.js("[...document.querySelectorAll('#pane .song b')].map((n)=>n.textContent)");
   await type(b, 'find-song', 'num');
@@ -166,6 +167,23 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   await until('both are queued for both, in that order', async () => (await Promise.all([next(a), next(b)])).every((l) => l.filter((t) => t.queued).slice(-2).map((t) => t.uri).join() === typedIn.join()), 5000);
   assert.equal(await b.js('document.activeElement.id'), 'find-song');
   step('typing and Enter queue one song after the other');
+  // What is found covers the page you were on, and that page is there again afterwards.
+  const showing = (x) => x.js("[document.querySelector('#tabs .on')?.textContent, !!document.getElementById('found'), document.getElementById('find-song').value].join('|')");
+  assert.equal(await showing(b), '|true|number 66');
+  await key(b, 'find-song', 'Escape');
+  assert.equal(await showing(b), 'Up next|false|');
+  await b.click('My playlists');
+  await until('my playlists', () => b.js("!!document.querySelector('#pane .row.click')"));
+  await ctrlF(b);
+  assert.equal(await b.js('document.activeElement.id'), 'find-song', 'Ctrl+F is for songs on every page');
+  await type(b, 'find-song', 'number 5');
+  await until('found from there', async () => (await rows(b))[0] === 'Number 5');
+  await b.js("document.getElementById('find-clear').click()");
+  assert.equal(await showing(b), 'My playlists|false|');
+  await type(b, 'find-song', 'number 5');
+  await b.click('Up next');
+  assert.equal(await showing(b), 'Up next|false|', 'going to a page ends the search');
+  step('the search leaves you where you were');
   // The volume is for your own ears.
   const loud = (x) => x.behind('globalThis.fakeSpotify.volume');
   const slider = (x) => x.js("[document.getElementById('volume').value, document.getElementById('mute').title].join(' ')");
@@ -279,7 +297,6 @@ async function until(what, fn, ms = 15000) { const end = Date.now() + ms; for (;
   // Nothing on at all, as on a new PC: the first song that is queued simply plays.
   await b.behind('{ const p = globalThis.fakeSpotify; p.list = []; p.queue = []; p._set({ playing: null, paused: true, position: 0 }); } 0');
   await until('nothing playing', () => b.js("document.getElementById('now').innerText.includes('Search for a song')"));
-  await b.click('Search');
   await type(b, 'find-song', 'number 88'); await key(b, 'find-song', 'Enter');
   await until('it plays', async () => { const { now } = await b.view(); return now.track?.name === 'Number 88' && !now.paused; }, 5000);
   step('starting from nothing, the first song found plays right away');
